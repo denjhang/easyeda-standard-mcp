@@ -1,0 +1,56 @@
+# EasyEDA Standard MCP
+
+连接嘉立创 EDA 标准版和 MCP 客户端。业务工具支持热更新，编辑器端只需首次安装一次配对扩展。本项目适用于标准版原理图，主要在 Windows、Node.js 24 和网页版标准版 6.5.61 上验证。PCB 编辑和专业版未验收。
+
+[开发过程与问题复盘](docs/DEVELOPMENT.md) · [配套 AI 技能](https://github.com/denjhang/easyeda-standard-skill) · [版本与下载](https://github.com/denjhang/easyeda-standard-mcp/releases)
+
+## 启动
+
+下载 Release 的 ZIP 并解压。需要 Node.js 22 或更新版本、npm 和首次安装依赖时的网络。用 PowerShell 在仓库根目录运行以下命令。Windows 也可直接执行 `.\start.ps1`。
+
+```powershell
+npm.cmd run setup
+npm.cmd start
+```
+
+保留服务终端。程序仅监听本机，扩展连接 3579 端口，MCP 使用 3580 端口。若已有实例，请复用它。不要同时启动 HTTP 和 stdio 服务。
+
+1. 在[标准版编辑器](https://lceda.cn/editor)打开“高级”，鼠标缓慢移到“扩展”。行变蓝后向右移动进入“扩展配置”，选择“加载扩展”。
+2. 从终端输出的 `core/local/MCP-Bridge-0.2.0/` 目录同时选中 `manifest.json`、`main.js` 和 `icon.svg`。核对自动出现的 ID 为 `mcpbridge`。根目录的 extension 是源码模板，含配对占位符。
+3. 保存未提交的图纸，按编辑器提示启用并刷新。打开已有原理图，在另一个终端检查状态。已连接时 editor 为 connected，文档 UUID 应对应活动页。
+4. 将 MCP 客户端的 Streamable HTTP 地址设为 `http://127.0.0.1:3580/mcp`。Codex 可用下列命令注册。
+
+```powershell
+node core/control.mjs lceda_hot_status
+node core/control.mjs easyeda_get_context
+node core/control.mjs list
+codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
+```
+
+只提供 stdio 的客户端可在 setup 后使用 `node server/hot/host.mjs --stdio`。客户端若缓存工具列表，可重新连接客户端。不要重新导入扩展。
+
+## 25 个工具
+
+| 用途 | 工具 |
+| --- | --- |
+| 服务、连接和页面 | lceda_hot_status、get_connection_status、easyeda_doctor、easyeda_get_context、get_document_info、lceda_inspect_sheet、lceda_open_schematic |
+| 库件和实例 | lceda_search_parts、lceda_read_part、lceda_place_part、easyeda_list_components、easyeda_get_component、easyeda_get_bom、find_objects |
+| 网络和编辑 | easyeda_list_nets、easyeda_trace_net、easyeda_connect_pins、easyeda_add_component、easyeda_edit_components、easyeda_move_component、easyeda_draw_box |
+| 源码、备份和换算 | get_design_source、apply_design_source、easyeda_list_backups、easyeda_restore_backup、unit_convert |
+
+- `lceda_open_schematic` 返回目标链接和活动页匹配结果。navigationRequired 为真时，检查待保存状态，再通过浏览器打开链接或切换子页。新建、改名、排序和保存由编辑器界面完成。
+- `lceda_search_parts` 默认读取当前页和可选的 `server/local/library.json` 压缩 LIB 字符串数组。用 `{"keyword":"S9014","online":true}` 查询公开的 JLCPCB 库。按立创 C 编号读件会请求 EasyEDA 库。库存和外部接口可能变化。
+- `lceda_place_part` 接受 id、ref、x、y，默认预览。先确认位号和 5 px 网格位置，再提供 apply、expectDocument、expectedHash。几何保护只检查部分冲突，仍需人工或程序检查文字和器件边界。
+- 写入用当前页 UUID 做身份校验。整页工具 `apply_design_source` 接受完整源码字符串，只允许 createNew 为 false。先读、比较、备份，再提交。读回成功仍需保存并重开。核心工具的备份位于 `core/backups/`，整页和放件工具备份位于 `server/backups/`，后者使用返回的文件路径恢复。
+
+## 配对与隐私
+
+每台机器各自生成配对材料。不要上传 local、backups、日志或已配对的扩展。发布包只包含模板和打包器。若迁移同机旧版 mcpbridge，可在首次启动前创建根目录 `local/profile.json`，内容如 `{"pairDirectory":"D:/MyBridge/local"}`，指向已有 pair.key 和同版本扩展所在的可信目录。程序检查既有包，拒绝覆盖不一致文件。
+
+本机 HTTP MCP 没有额外的客户端鉴权，同机程序能发起操作。仅在可信设备使用，禁止转发到外网。不要把激活页面视为写入授权。备份可能包括完整图纸。
+
+## 开发
+
+编辑 `core/src` 或 `server/src` 的 TypeScript 文件。查看 generation 增长、lastError 为空且进程和编辑器连接保持不变。修改主机或协议另行处理。运行 `npm test` 执行隔离测试，`npm run check` 离线编译候选版本，`npm run bundle` 从干净的 Git 提交生成 ZIP 与 SHA-256。
+
+核心实现基于 [KfirLevy258/EasyEDA-STD-MCP](https://github.com/KfirLevy258/EasyEDA-STD-MCP/tree/cfc2338646ea94de4a93b366fb6ae2633659a7d3)，保留 [MIT 许可](LICENSE)。本项目独立维护，与嘉立创无隶属关系。

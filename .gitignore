@@ -1,0 +1,15 @@
+node_modules/
+dist/
+local/
+backups/
+.hot/
+.hot-test-*/
+private/
+release/
+*.key
+*.pem
+*.log
+.env*
+cache-docs.json
+*.zip
+.DS_Store

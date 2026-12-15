@@ -1,0 +1,30 @@
+{
+  "name": "jlceda-std-mcp",
+  "version": "0.1.0",
+  "description": "EasyEDA Standard MCP tools and paired bridge",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "jlceda-std-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node hot/host.mjs",
+    "stdio": "node hot/host.mjs --stdio",
+    "start:legacy": "node dist/index.js",
+    "check:hot": "node hot/host.mjs --check",
+    "test": "npm run build && node --test test/bridge-regression.mjs test/hot.test.mjs test/library.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "ws": "^8.18.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.10",
+    "typescript": "^5.6.0"
+  },
+  "private": true,
+  "repository": "github:denjhang/easyeda-standard-mcp"
+}

@@ -1,0 +1,20 @@
+{
+  "name": "easyeda-standard-mcp",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "npm ci --prefix core --ignore-scripts --no-audit --no-fund && npm ci --prefix server --ignore-scripts --no-audit --no-fund && node setup.mjs",
+    "start": "node setup.mjs && node server/hot/host.mjs",
+    "stdio": "node server/hot/host.mjs --stdio",
+    "test": "npm test --prefix core && npm test --prefix server",
+    "check": "node server/hot/host.mjs --check",
+    "tools": "node core/control.mjs list",
+    "pack:extension": "node setup.mjs",
+    "bundle": "node bundle.mjs"
+  }
+}
