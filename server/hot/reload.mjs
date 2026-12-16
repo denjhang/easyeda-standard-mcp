@@ -74,7 +74,9 @@ class Generation {
     const bridge=this.owner.bridge;
     const reply={type:'reply',seq:msg.seq};
     try {
-      if(!['__ping','getSource','applySource'].includes(msg.method))throw Error('Unsupported editor command');
+      const emptyProbe = msg.method==='doCommand' && msg.params && !Object.keys(msg.params).length;
+      if(!emptyProbe && !['__ping','getSource','applySource','getActiveProjectSchCompressStr','stdAction'].includes(msg.method))
+        throw Error('Unsupported editor command');
       if(this.pending.connection!==bridge.connectedAt || !bridge.connectedAt)throw Error('Editor connection changed');
       reply.result=await bridge.call(msg.method,msg.params,msg.timeout);
     } catch(e){reply.error=String(e);}

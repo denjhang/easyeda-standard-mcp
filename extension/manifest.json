@@ -2,7 +2,7 @@
 	"id": "mcpbridge",
 	"name": "EasyEDA Std MCP Bridge",
 	"description": "WebSocket bridge that exposes the EasyEDA Standard editor to a local MCP server",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"icons": {
 		"default": "icon.svg"
 	},

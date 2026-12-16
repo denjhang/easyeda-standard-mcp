@@ -5,6 +5,19 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {registerLibrary} from '../dist/library.js'
+import {inspectPart} from '../dist/assets.js'
+test('Catalog assets verify code, footprint identity and physical pads',()=>{
+  const pkg='b'.repeat(32)
+  const data={uuid:'a'.repeat(32),docType:'2',lcsc:{number:'C123'},dataStr:{
+    head:{puuid:pkg,c_para:{'Manufacturer Part':'EXAMPLE'}},shape:['P~show~0~1~0~0^^0~0^^path^^1~0~0~0~B']},
+    packageDetail:{uuid:pkg,docType:'4',dataStr:{shape:['PAD~RECT~0~0~2~2~1~~1']}}}
+  assert.equal(inspectPart(data,'C123').pinNumbersMatch,true)
+  assert.throws(()=>inspectPart(data,'C124'),/LCSC/)
+  data.packageDetail.dataStr.shape[0]='PAD~RECT~0~0~2~2~1~~3'
+  assert.deepEqual(inspectPart(data,'C123').missingPads,['1'])
+  data.packageDetail.uuid='c'.repeat(32)
+  assert.throws(()=>inspectPart(data,'C123'),/identity/)
+})
 import {describe,isComponent,translate,fromCatalog} from '../dist/symbol.js'
 // Minimal synthetic Standard-format symbol. No editor snapshots are required.
 const template=[

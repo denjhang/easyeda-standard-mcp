@@ -16,7 +16,7 @@ npm.cmd start
 保留服务终端。程序仅监听本机，扩展连接 3579 端口，MCP 使用 3580 端口。若已有实例，请复用它。不要同时启动 HTTP 和 stdio 服务。
 
 1. 在[标准版编辑器](https://lceda.cn/editor)打开“高级”，鼠标缓慢移到“扩展”。行变蓝后向右移动进入“扩展配置”，选择“加载扩展”。
-2. 从终端输出的 `core/local/MCP-Bridge-0.2.0/` 目录同时选中 `manifest.json`、`main.js` 和 `icon.svg`。核对自动出现的 ID 为 `mcpbridge`。根目录的 extension 是源码模板，含配对占位符。
+2. 从终端输出的 `core/local/MCP-Bridge-0.3.0/` 目录同时选中 `manifest.json`、`main.js` 和 `icon.svg`。核对自动出现的 ID 为 `mcpbridge`。根目录的 extension 是源码模板，含配对占位符。
 3. 保存未提交的图纸，按编辑器提示启用并刷新。打开已有原理图，在另一个终端检查状态。已连接时 editor 为 connected，文档 UUID 应对应活动页。
 4. 将 MCP 客户端的 Streamable HTTP 地址设为 `http://127.0.0.1:3580/mcp`。Codex 可用下列命令注册。
 
@@ -38,14 +38,17 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 | 网络和编辑 | easyeda_list_nets、easyeda_trace_net、easyeda_connect_pins、easyeda_add_component、easyeda_edit_components、easyeda_move_component、easyeda_draw_box |
 | 源码、备份和换算 | get_design_source、apply_design_source、easyeda_list_backups、easyeda_restore_backup、unit_convert |
 | 菜单查询、导出能力检查、当前页导出 | lceda_menu_info、lceda_probe_exports、lceda_export_sheet |
+| 原生工程、切页、保存、视图 | lceda_workspace、lceda_sheet_action、lceda_save、lceda_view |
+| 原生工程导出 | lceda_native_export |
+| 在线库、商城、数据表、模型、库文档 | lceda_library、lceda_part_assets、lceda_library_document |
 
 用本地编辑器文件生成[菜单和 API 索引](docs/MENU-API.md)，再用 `lceda_menu_info` 查询名称及当前连接的探测结果。查询文本不会作为命令执行。
 
-运行 `node core/control.mjs lceda_probe_exports` 检查当前连接。只探测工程读取和空命令分发，不发起实际菜单命令。配对版 0.2.0 的热更新主机和编辑器扩展均只允许心跳、读图和写图。整工程读取和菜单分发会返回不支持，不调用桌面鼠标。
+运行 `node core/control.mjs lceda_workspace` 检查编辑器端版本。0.3.0 提供[受限的原生操作](docs/BRIDGE-030.md)。从 0.2.0 升级时要重启本地主机，在官方扩展配置里用同 ID 更换一次配对包。后续组合已有动作只热更新服务端。空命令探测不执行菜单，不允许远程执行任意脚本。
 
 运行 `node core/control.mjs lceda_export_sheet` 将当前页的原生 JSON、SVG、按页计算的 BOM 和网络及 SHA-256 清单保存到 `core/local/exports/` 下的独立目录。可传 `expectDocument` 锁定活动页 UUID。工具前后各读一次源码，发现切页或修改时中止。结果含在线图纸标识，仅供本机使用。整工程 PDF 和跨页 Protel 网表需要独立的原生导出流程。
 
-- `lceda_open_schematic` 返回目标链接和活动页匹配结果。navigationRequired 为真时，检查待保存状态，再通过浏览器打开链接或切换子页。新建、改名、排序和保存由编辑器界面完成。
+- `lceda_open_schematic` 返回目标链接和活动页匹配结果。对已打开工程，可用 `lceda_sheet_action` 的 switch 并核对目标页 UUID。
 - `lceda_search_parts` 默认读取当前页和可选的 `server/local/library.json` 压缩 LIB 字符串数组。用 `{"keyword":"S9014","online":true}` 查询公开的 JLCPCB 库。按立创 C 编号读件会请求 EasyEDA 库。库存和外部接口可能变化。
 - `lceda_place_part` 接受 id、ref、x、y，默认预览。先确认位号和 5 px 网格位置，再提供 apply、expectDocument、expectedHash。几何保护只检查部分冲突，仍需人工或程序检查文字和器件边界。
 - 写入用当前页 UUID 做身份校验。整页工具 `apply_design_source` 接受完整源码字符串，只允许 createNew 为 false。先读、比较、备份，再提交。读回成功仍需保存并重开。核心工具的备份位于 `core/backups/`，整页和放件工具备份位于 `server/backups/`，后者使用返回的文件路径恢复。

@@ -2,6 +2,7 @@ import {readFileSync,existsSync,mkdirSync,writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
+import {registerAssets} from './assets.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {describe,digest,fromCatalog,isComponent,summary,translate} from './symbol.js';
 
@@ -50,6 +51,7 @@ function clearPosition(sheet:Sheet,component:ReturnType<typeof describe>){
 }
 export function registerLibrary(server:McpServer,editor:Editor){
   const base=editor.backupDir??new URL('../backups/',import.meta.url);
+  registerAssets(server,base,json);
   const read=async()=>{
     const doc=parse(await editor.callEditor('getSource',{type:'compress'}));
     if(!doc?.head?.uuid || String(doc.head.docType)!=='1'||!Array.isArray(doc.shape))throw Error('Open an existing Standard schematic');

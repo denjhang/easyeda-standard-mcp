@@ -38,7 +38,7 @@ test('standalone: origin, handshake, second client, getSource, disconnect',async
     await gone;
     assert.equal(isConnected(),false);
 });
-test('paired package: stable files, automatic ID, handshake, get, apply and target guard', t=>{
+test('paired package: stable files, automatic ID, handshake, get, apply and target guard', async t=>{
     const dir=mkdtempSync(join(tmpdir(),'std-'));
     t.after(()=>rmSync(dir,{recursive:true,force:true}));
     writeFileSync(join(dir,'pair.key'),'a'.repeat(64));
@@ -66,5 +66,18 @@ test('paired package: stable files, automatic ID, handshake, get, apply and targ
     assert.equal(rpc('applySource',{source:JSON.stringify(doc)}).ok,true);
     assert.equal(rpc('applySource',{source:doc,createNew:true}).ok,false);
     assert.equal(rpc('applySource',{source:{head:{uuid:'wrong'}}}).ok,false);
+    assert.equal(writes,1);
+    const action=async params=>{
+        client.onmessage({data:JSON.stringify({id:2,method:'stdAction',params})});
+        await new Promise(resolve=>setImmediate(resolve));
+        return sent.pop();
+    };
+    assert.equal((await action({action:'capabilities'})).result.version,'0.3.0');
+    assert.equal((await action({action:'save',expectDocument:'test'})).ok,false);
+    assert.equal((await action({action:'view',expectDocument:'test',command:'file_save'})).ok,false);
+    assert.equal((await action({action:'newSheet',expectDocument:'other',apply:true})).ok,false);
+    assert.equal((await action({action:'applyLibrary',expectDocument:'test',apply:true,source:doc})).ok,false);
+    assert.equal(rpc('doCommand',{cmd:'file_save'}).ok,false);
+    assert.equal(rpc('doCommand',{}).result.executed,false);
     assert.equal(writes,1);
 });

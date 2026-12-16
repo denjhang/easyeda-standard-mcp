@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Bridge } from './bridge.js';
 import { doctor } from './tools/doctor.js';
 import { registerExports } from './tools/export-sheet.js';
+import { registerNative } from './tools/native.js';
 import { listComponentsText } from './tools/list-components.js';
 import { listNetsText, traceNetText } from './tools/nets.js';
 import { getComponentText } from './tools/component.js';
@@ -18,6 +19,7 @@ export function createMcp(bridge: Bridge, root: string) {
 const backups = new BackupStore(root);
 const server = new McpServer({ name: 'easyeda-std-mcp', version: '0.1.0' });
 registerExports(server, bridge, root);
+registerNative(server, bridge, root);
 
 /** Shared guard: every document-reading tool needs the same three checks. */
 async function withDocument<T>(fn: (doc: StdDocument) => T | Promise<T>): Promise<string> {
