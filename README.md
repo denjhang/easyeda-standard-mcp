@@ -29,7 +29,7 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 
 只提供 stdio 的客户端可在 setup 后使用 `node server/hot/host.mjs --stdio`。客户端若缓存工具列表，可重新连接客户端。不要重新导入扩展。
 
-## 25 个工具
+## MCP 工具
 
 | 用途 | 工具 |
 | --- | --- |
@@ -37,6 +37,11 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 | 库件和实例 | lceda_search_parts、lceda_read_part、lceda_place_part、easyeda_list_components、easyeda_get_component、easyeda_get_bom、find_objects |
 | 网络和编辑 | easyeda_list_nets、easyeda_trace_net、easyeda_connect_pins、easyeda_add_component、easyeda_edit_components、easyeda_move_component、easyeda_draw_box |
 | 源码、备份和换算 | get_design_source、apply_design_source、easyeda_list_backups、easyeda_restore_backup、unit_convert |
+| 导出能力检查、当前页导出 | lceda_probe_exports、lceda_export_sheet |
+
+运行 `node core/control.mjs lceda_probe_exports` 检查当前连接。只探测工程读取和空命令分发，不发起实际菜单命令。配对版 0.2.0 的热更新主机和编辑器扩展均只允许心跳、读图和写图。整工程读取和菜单分发会返回不支持，不调用桌面鼠标。
+
+运行 `node core/control.mjs lceda_export_sheet` 将当前页的原生 JSON、SVG、按页计算的 BOM 和网络及 SHA-256 清单保存到 `core/local/exports/` 下的独立目录。可传 `expectDocument` 锁定活动页 UUID。工具前后各读一次源码，发现切页或修改时中止。结果含在线图纸标识，仅供本机使用。整工程 PDF 和跨页 Protel 网表需要独立的原生导出流程。
 
 - `lceda_open_schematic` 返回目标链接和活动页匹配结果。navigationRequired 为真时，检查待保存状态，再通过浏览器打开链接或切换子页。新建、改名、排序和保存由编辑器界面完成。
 - `lceda_search_parts` 默认读取当前页和可选的 `server/local/library.json` 压缩 LIB 字符串数组。用 `{"keyword":"S9014","online":true}` 查询公开的 JLCPCB 库。按立创 C 编号读件会请求 EasyEDA 库。库存和外部接口可能变化。
