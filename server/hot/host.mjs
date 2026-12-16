@@ -12,6 +12,7 @@ const base=fileURLToPath(new URL('../',import.meta.url));
 const standard=resolve(base,'../core');
 import {readFileSync,existsSync} from 'node:fs';
 const profile=resolve(base,'../local/profile.json');
+const version=JSON.parse(readFileSync(resolve(base,'../package.json'),'utf8')).version;
 if(existsSync(profile))process.env.EASYEDA_PAIR_DIR=JSON.parse(readFileSync(profile,'utf8')).pairDirectory;
 const statusTool={name:'lceda_hot_status',description:'Read generation, build error and editor connection. Does not edit the document.',
   inputSchema:{type:'object',properties:{},additionalProperties:false}};
@@ -22,7 +23,7 @@ export async function serve({root=base,core=standard,script=join(core,'editor.js
     if(persistent)void persistent.sendToolListChanged().catch(e=>console.error(String(e)));
   }});
   function endpoint() {
-    const server=new Server({name:'lceda-std-hot',version:'0.2.0'},{capabilities:{tools:{listChanged:stdio}}});
+    const server=new Server({name:'lceda-std-hot',version},{capabilities:{tools:{listChanged:stdio}}});
     server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[...(hot.active?.tools??[]),statusTool]}));
     server.setRequestHandler(CallToolRequestSchema,async({params})=>{
       if(params.name===statusTool.name)return {content:[{type:'text',text:JSON.stringify(hot.status())}]};
