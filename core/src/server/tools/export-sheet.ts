@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -71,7 +71,7 @@ export async function exportSheet(bridge: Reader, root: string, expected?: strin
 
 // Fixed, non-interactive probes. Never accept a command name, a script or a file path from callers.
 export async function probeExports(bridge: Reader) {
-  const {id} = parse(await read(bridge, 'compress'));
+  const {doc,id} = parse(await read(bridge, 'compress'));
   async function probe(method: string, args: Record<string, unknown>) {
     try {
       const reply = await bridge.call(method, args, 5000);
@@ -83,17 +83,43 @@ export async function probeExports(bridge: Reader) {
         throw Error('Project read did not match active sheet');
       return {accepted:true, pages:pages.length};
     } catch (e) {
-      return {accepted:false, reason:String(e)};
+      return {accepted:false, reason:String(e).replace(/^(Error: )+/, '')};
     }
   }
   const project = await probe('getActiveProjectSchCompressStr', {uuid:true});
   // Empty options have no cmd. Testing transport only, without opening any editor menu.
   const dispatch = await probe('doCommand', {});
   parse(await read(bridge, 'compress'), id);
-  return {uuid:id, getSource:true, project, dispatch, menuExecuted:false};
+  return {uuid:id, version:doc.head?.editorVersion, getSource:true, project, dispatch, menuExecuted:false};
+}
+
+const indexSchema = z.object({
+  version:z.string(), apis:z.array(z.string()),
+  entries:z.array(z.object({command:z.string(), route:z.enum(['direct','parameterized','unresolved'])})),
+});
+
+export async function menuInfo(bridge: Reader, root: string, query: string, offset: number, limit: number) {
+  const path = join(root,'local','menu-index.json');
+  if (!existsSync(path)) throw Error('No offline index. Run server/analyze-menus.mjs with local editor assets.');
+  const index = indexSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+  const transport = await probeExports(bridge);
+  if (transport.version !== index.version) throw Error('Menu index does not match active editor version');
+  const matching = (s:string) => s.toLowerCase().includes(query.trim().toLowerCase());
+  const commands = index.entries.filter(e => matching(e.command));
+  const apis = index.apis.filter(matching);
+  return {
+    version:index.version, transport, scope:'Static discovery only. Query text is never dispatched.',
+    commandCount:commands.length, commands:commands.slice(offset,offset+limit),
+    apiCount:apis.length, apis:apis.slice(offset,offset+limit),
+  };
 }
 
 export function registerExports(server: McpServer, bridge: Reader, root: string) {
+  server.registerTool('lceda_menu_info', {
+    description: 'Search a version-matched offline editor menu/API index. Probe current transport only. Does not run matching commands.',
+    inputSchema: {query:z.string().max(96).default(''), offset:z.number().int().min(0).default(0),
+      limit:z.number().int().min(1).max(60).default(20)},
+  }, async ({query, offset, limit}) => text(await menuInfo(bridge,root,query,offset,limit)));
   server.registerTool('lceda_probe_exports', {
     description: 'Check active sheet, whole-project read and empty command dispatch. Does not execute menu actions.',
     inputSchema: {},

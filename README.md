@@ -37,7 +37,9 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 | 库件和实例 | lceda_search_parts、lceda_read_part、lceda_place_part、easyeda_list_components、easyeda_get_component、easyeda_get_bom、find_objects |
 | 网络和编辑 | easyeda_list_nets、easyeda_trace_net、easyeda_connect_pins、easyeda_add_component、easyeda_edit_components、easyeda_move_component、easyeda_draw_box |
 | 源码、备份和换算 | get_design_source、apply_design_source、easyeda_list_backups、easyeda_restore_backup、unit_convert |
-| 导出能力检查、当前页导出 | lceda_probe_exports、lceda_export_sheet |
+| 菜单查询、导出能力检查、当前页导出 | lceda_menu_info、lceda_probe_exports、lceda_export_sheet |
+
+用本地编辑器文件生成[菜单和 API 索引](docs/MENU-API.md)，再用 `lceda_menu_info` 查询名称及当前连接的探测结果。查询文本不会作为命令执行。
 
 运行 `node core/control.mjs lceda_probe_exports` 检查当前连接。只探测工程读取和空命令分发，不发起实际菜单命令。配对版 0.2.0 的热更新主机和编辑器扩展均只允许心跳、读图和写图。整工程读取和菜单分发会返回不支持，不调用桌面鼠标。
 

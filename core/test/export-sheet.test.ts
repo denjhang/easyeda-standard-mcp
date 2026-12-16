@@ -1,10 +1,10 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {exportSheet, probeExports} from '../src/server/tools/export-sheet.js';
+import {exportSheet, probeExports, menuInfo} from '../src/server/tools/export-sheet.js';
 
 const uuid = '1'.repeat(32);
 function fixture(change = '', svg = '<svg><title>01 Test</title></svg>') {
@@ -16,7 +16,7 @@ function fixture(change = '', svg = '<svg><title>01 Test</title></svg>') {
       if (method === 'doCommand') assert.deepEqual(params, {});
       return {id, ok:false, error:'Unsupported editor command'};
     }
-    const head = {docType:'1', uuid:change === 'switch' && id === 2 ? '2'.repeat(32) : uuid};
+    const head = {docType:'1', editorVersion:'6.5.61', uuid:change === 'switch' && id === 2 ? '2'.repeat(32) : uuid};
     if (params.type === 'svg') return {id, ok:true, result:svg};
     if (params.type === 'json') return {id, ok:true, result:{head,schlib:{}}};
     const shape = change === 'edit' && id === 4 ? ['changed'] : [];
@@ -53,6 +53,26 @@ test('Probe checks the transport without a menu command or mouse fallback', asyn
   const result = await probeExports(editor);
   assert.equal(result.project.accepted,false);
   assert.equal(result.dispatch.accepted,false);
+  assert.equal(result.dispatch.reason,'Unsupported editor command');
   assert.equal(result.menuExecuted,false);
   assert.deepEqual(editor.calls,['getSource','getActiveProjectSchCompressStr','doCommand','getSource']);
+});
+
+test('Menu discovery guards the editor version and never dispatches the search string', async t => {
+  const root = mkdtempSync(join(tmpdir(),'std-menu-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const editor = fixture();
+  await assert.rejects(menuInfo(editor,root,'',0,10),/No offline index/);
+  mkdirSync(join(root,'local'));
+  const index = (version:string) => writeFileSync(join(root,'local','menu-index.json'),JSON.stringify({
+    version, apis:['getSource'], entries:[{command:'file_save',route:'direct'}],
+  }));
+  index('6.5.61');
+  const info = await menuInfo(editor,root,'SAVE',0,1);
+  assert.equal(info.commandCount,1);
+  assert.equal(info.apiCount,0);
+  assert.equal(info.transport.dispatch.reason,'Unsupported editor command');
+  assert.deepEqual(editor.calls,['getSource','getActiveProjectSchCompressStr','doCommand','getSource']);
+  index('6.5.62');
+  await assert.rejects(menuInfo(editor,root,'',0,1),/does not match/);
 });
