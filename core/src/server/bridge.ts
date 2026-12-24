@@ -110,6 +110,15 @@ export class Bridge {
   }
 
   private onConnection(ws: WebSocket): void {
+    // Opt-in upgrade mode for a Standard tab still running the previous
+    // extension. Admit only adapters with the guarded PCB protocol.
+    let probe: NodeJS.Timeout | undefined;
+    const admit = () => {
+      if (this.editor && ws !== this.editor) {ws.close(1008,'Already paired');return;}
+      this.editor = ws;
+      this.editorHello = PROTOCOL;
+      this.connectedAt = Date.now();
+    };
     ws.on('message', (data) => {
       let msg: Record<string, unknown>;
       try {
@@ -120,11 +129,31 @@ export class Bridge {
 
       // Handshake: confirm we are talking to our own bridge, not whatever else
       // may legitimately want port 3579.
+      if (ws.readyState !== 1) return;
+      if (probe) {
+        if (msg.id !== -1) return;
+        clearTimeout(probe);
+        probe = undefined;
+        const caps = msg.result as Record<string,unknown> | undefined;
+        if (msg.ok !== true || caps?.id !== 'mcpbridge' || caps.documentProtocol !== 1 ||
+            caps.guarded !== true || !Array.isArray(caps.documentTypes) || !caps.documentTypes.includes('3') ||
+            !Array.isArray(caps.operations) || !caps.operations.includes('applyDocument')) {
+          console.error('[bridge] retired incompatible editor adapter');
+          ws.close(4000,'Guarded PCB bridge required');
+          return;
+        }
+        admit();
+        return;
+      }
       if (msg.hello === PROTOCOL) {
-        if (this.editor && ws !== this.editor) {ws.close(1008,'Already paired');return;}
-        this.editor = ws;
-        this.editorHello = msg.hello;
-        this.connectedAt = Date.now();
+        if (this.editor === ws) return;
+        if (this.editor) {ws.close(1008,'Already paired');return;}
+        if (process.env.EASYEDA_REQUIRE_PCB_BRIDGE === '1') {
+          probe = setTimeout(() => ws.close(1013,'Adapter probe timeout'), 10000);
+          ws.send(JSON.stringify({id:-1,method:'stdAction',params:{action:'capabilities'}}));
+          return;
+        }
+        admit();
         return;
       }
 
@@ -141,6 +170,7 @@ export class Bridge {
     });
 
     ws.on('close', () => {
+      if (probe) clearTimeout(probe);
       if (this.editor === ws) {
         this.editor = null;
         this.editorHello = null;

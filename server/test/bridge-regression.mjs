@@ -72,7 +72,7 @@ test('paired package: stable files, automatic ID, handshake, get, apply and targ
         await new Promise(resolve=>setImmediate(resolve));
         return sent.pop();
     };
-    assert.equal((await action({action:'capabilities'})).result.version,'0.3.0');
+    assert.equal((await action({action:'capabilities'})).result.version,'0.4.0');
     assert.equal((await action({action:'save',expectDocument:'test'})).ok,false);
     assert.equal((await action({action:'view',expectDocument:'test',command:'file_save'})).ok,false);
     assert.equal((await action({action:'newSheet',expectDocument:'other',apply:true})).ok,false);

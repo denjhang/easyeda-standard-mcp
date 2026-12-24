@@ -4,6 +4,7 @@ local/
 backups/
 .hot/
 .hot-test-*/
+.pcb-lab/
 private/
 release/
 *.key

@@ -28,6 +28,9 @@ test('One import, one WebSocket, in-flight read, candidate rejection, new tool a
   await once(socket,'listening');
   const port=socket.address().port;
   await new Promise(r=>socket.close(r));
+  const mode=process.env.EASYEDA_REQUIRE_PCB_BRIDGE;
+  process.env.EASYEDA_REQUIRE_PCB_BRIDGE='1';
+  t.after(()=>{if(mode===undefined)delete process.env.EASYEDA_REQUIRE_PCB_BRIDGE;else process.env.EASYEDA_REQUIRE_PCB_BRIDGE=mode});
   const service=await serve({root,script,wsPort:port,httpPort:0});
   const client=new Client({name:'test',version:'1'});
   t.after(async()=>{await client.close();await service.close()});
@@ -40,6 +43,17 @@ test('One import, one WebSocket, in-flight read, candidate rejection, new tool a
   const status=async()=>JSON.parse(await call('lceda_hot_status'));
   const packed=execFileSync(process.execPath,[join(server,'pack.mjs'),join(root,'local')],{encoding:'utf8'}).trim();
   const main=join(packed,'main.js'), stamp=statSync(main).mtimeMs;
+  // An old adapter still loaded in the editor can race the newly installed one.
+  const key=readFileSync(join(root,'local','pair.key'),'utf8').trim();
+  const legacy=new WebSocket('ws://127.0.0.1:'+port+'/editor/'+key,{origin:'https://lceda.cn'});
+  await once(legacy,'open');
+  legacy.send(JSON.stringify({hello:'easyeda-std-bridge/0.1'}));
+  const probe=JSON.parse((await once(legacy,'message'))[0].toString());
+  assert.equal(probe.params.action,'capabilities');
+  assert.equal(service.hot.bridge.state,'awaiting-editor');
+  legacy.send(JSON.stringify({id:probe.id,ok:true,result:{id:'mcpbridge',version:'0.3.0'}}));
+  assert.equal((await once(legacy,'close'))[0],4000);
+  assert.equal(service.hot.bridge.state,'awaiting-editor');
   let connects=0,writes=0,release,doc={head:{uuid:'test',docType:'1'},shape:['A']};
   class EditorSocket extends WebSocket {
     constructor(url){super(url.replace(':3579/',':'+port+'/'),{origin:'https://lceda.cn'});connects++;}

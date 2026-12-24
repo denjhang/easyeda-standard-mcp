@@ -6,6 +6,7 @@
     var paired = /^[a-f0-9]{64}$/.test(key);
     var url = 'ws://127.0.0.1:3579/' + (paired ? 'editor/' + key : 'easyeda-std/ws');
     var clientId = 'std-' + Math.random().toString(36).slice(2);
+    var version = '0.4.0', connection = 0;
     var ws, timer, heartbeat, delay = 1000, status = 'offline';
     var allowed = ['getSource','applySource','getSelectedIds','insertShape','moveObjs','delete','unitConvert'];
 
@@ -17,11 +18,81 @@
     var activeJob = false;
     function check(ok, why) { if (!ok) throw Error(why); }
     function readDoc() { return documentOf(api('getSource',{type:'json'})); }
+    // Identity is separate from the design. PCB getSource in Standard 6.5.61
+    // omits head.uuid. Never insert the tab's ID into the design itself.
+    var kinds=['1','2','3','4','13','14'];
+    var sessionTabs=new WeakMap(), nextTab=0;
+    function activeTab() {
+        var selector='#tabbar .tabbar-tab.active[tabid]';
+        var tabs=typeof document!=='undefined' && document.querySelectorAll
+            ? document.querySelectorAll(selector) : typeof $==='function' ? $(selector) : [];
+        check(tabs.length<=1,'Ambiguous active document');
+        return tabs.length ? tabs[0] : null;
+    }
+    function identity(doc) {
+        check(doc && doc.head && kinds.includes(String(doc.head.docType)), 'Unexpected document type');
+        var type=String(doc.head.docType), uuid=doc.head.uuid||null;
+        var tab=activeTab(), tabId=tab && tab.getAttribute('tabid');
+        var title=api('getActiveFileTitle') || '';
+        if(!uuid){
+            check(type!=='1' && tab && tabId && title,'Missing active document identity');
+            // A temporary tab can still be pinned to its actual DOM instance.
+            check(/^[\w.-]{1,128}$/.test(tabId),'Invalid tab identity');
+        }
+        if(tab&&!sessionTabs.has(tab))sessionTabs.set(tab,++nextTab);
+        return {id:uuid||tabId,uuid:uuid,type:type,title:title,tabId:tabId||null,
+            session:clientId+'-'+connection+'-'+(tab?sessionTabs.get(tab):0)};
+    }
     function checkedDoc(opts, types) {
-        var doc = readDoc();
+        var doc=readDoc();
         check(doc && doc.head && types.includes(String(doc.head.docType)), 'Unexpected document type');
+        if(!doc.head.uuid && String(doc.head.docType)==='3'){
+            var id=identity(doc).id;
+            check(id===opts.expectDocument,'Wrong active document');
+            return Object.assign({},doc.head,{uuid:id});
+        }
         check(doc.head.uuid && doc.head.uuid === opts.expectDocument, 'Wrong active document');
         return doc.head;
+    }
+    function snapshot(){
+        var doc=documentOf(api('getSource',{type:'compress'}));
+        var target=identity(doc);
+        check(Array.isArray(doc.shape) && doc.shape.every(function(s){return typeof s==='string';}),'Expected a shape document');
+        return {target:target,doc:doc};
+    }
+    function checkTarget(q,t) {
+        var p=q.target;
+        check(p && p.id===t.id && p.type===t.type && p.uuid===t.uuid && p.tabId===t.tabId &&
+            p.session===t.session && p.title===t.title,'Active document or connection changed');
+    }
+    async function documentRequest(q) {
+        var s=snapshot(),t=s.target;
+        if(q.action==='documentInfo')return t;
+        if(q.action==='documentSnapshot'){
+            if(q.target)checkTarget(q,t);
+            return s;
+        }
+        checkTarget(q,t);
+        check(q.apply===true && typeof q.before==='string' && JSON.stringify(s.doc)===q.before,
+            'Missing confirmation or stale document');
+        if(q.action==='saveDocument'){
+            runCmd('file_save');
+            return {submitted:true,target:t,cloudSaveConfirmed:false};
+        }
+        check(q.action==='applyDocument' && q.createNew===false && typeof q.source==='string','Expected in-place write');
+        var next=JSON.parse(q.source);
+        check(next && next.head && String(next.head.docType)===t.type && (next.head.uuid||null)===t.uuid &&
+            Array.isArray(next.shape) && next.shape.length && next.shape.every(function(s){return typeof s==='string';}),
+            'Invalid replacement or wrong target');
+        check(JSON.stringify(next.head)===JSON.stringify(s.doc.head),'Document header cannot change');
+        check(JSON.stringify(next)!==q.before,'Empty change');
+        // No asynchronous boundary between final validation and the native call.
+        await api('applySource',{source:q.source,createNew:false});
+        var actual=snapshot();
+        checkTarget(q,actual.target);
+        check(JSON.stringify(actual.doc)!==q.before,'No observable document change');
+        return {submitted:true,saved:false,target:actual.target,
+            exactShapes:JSON.stringify(actual.doc.shape)===JSON.stringify(next.shape)};
     }
     function projectData() {
         var data = documentOf(api('getActiveProjectSchCompressStr',{uuid:true}));
@@ -208,8 +279,10 @@
     }
     async function standardAction(q) {
         var action=q.action;
-        if(action==='capabilities')return {version:'0.3.0',id:'mcpbridge',jquery:typeof $==='function',
-            operations:['tabs','project','selection','switch','library','export','view','newSheet','rename','earlier','later','save','newSymbol','newFootprint','applyLibrary']};
+        if(action==='capabilities')return {version:version,id:'mcpbridge',jquery:typeof $==='function',
+            documentProtocol:1,documentTypes:kinds.slice(),guarded:true,
+            operations:['documentInfo','documentSnapshot','applyDocument','saveDocument','tabs','project','selection','switch','library','export','view','select','newSheet','rename','earlier','later','save','newSymbol','newFootprint','applyLibrary']};
+        if(['documentInfo','documentSnapshot','applyDocument','saveDocument'].includes(action))return documentRequest(q);
         if(action==='tabs')return {projects:tabList()};
         if(action==='selection')return {ids:api('getSelectedIds')||[],title:api('getActiveFileTitle')};
         if(action==='project'){
@@ -217,7 +290,7 @@
         }
         if(action==='export')return exportNative(q);
         if(['libraryOpen','libraryState','libraryClose','librarySearch','librarySelect','shopPage'].includes(action))return library(q);
-        var head=checkedDoc(q,['1','2','4']);
+        var head=checkedDoc(q,action==='view'||action==='select'?kinds:['1','2','4']);
         if(action==='switch'){
             var dest=getTab(q.target);
             if(!dest.parent().is(':visible')){
@@ -343,8 +416,9 @@
         catch (e) { retry(); return; }
         socket.onopen = function () {
             if (socket !== ws) return;
+            connection++;
             socket.send(JSON.stringify(paired ? {hello:'easyeda-std-bridge/0.1'} :
-                {type:'bridge/hello',clientId:clientId,version:'0.3.0',docType:'unknown'}));
+                {type:'bridge/hello',clientId:clientId,version:version,docType:'unknown'}));
             status = paired ? 'connected' : 'waiting for welcome';
             delay = 1000;
             if (!paired) heartbeat = setInterval(function () {
@@ -370,7 +444,7 @@
     }
     try {
         api('createCommand',{
-            'extension-mcpbridge-status':function(){ alert('MCP Bridge 0.3.0 / ' + (paired?'paired':'standalone') + ' / ' + status); },
+            'extension-mcpbridge-status':function(){ alert('MCP Bridge '+version+' / ' + (paired?'paired':'standalone') + ' / ' + status); },
             'extension-mcpbridge-reconnect':function(){ delay = 1000; connect(); }
         });
         api('createExtensionMenu',[{text:'MCP Bridge',fordoctype:'all',submenu:[

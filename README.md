@@ -1,6 +1,6 @@
 # EasyEDA Standard MCP
 
-连接嘉立创 EDA 标准版和 MCP 客户端。业务工具支持热更新，编辑器端只需首次安装一次配对扩展。本项目适用于标准版原理图，主要在 Windows、Node.js 24 和网页版标准版 6.5.61 上验证。PCB 编辑和专业版未验收。
+连接嘉立创 EDA 标准版和 MCP 客户端。业务工具支持热更新。0.4.0 在原理图工具之外增加了[双层 PCB 布局、布线、引脚丝印和回读验收](docs/PCB.md)。主要在 Windows、Node.js 24 和网页版标准版 6.5.61 上验证。专业版未验收。
 
 [开发过程与问题复盘](docs/DEVELOPMENT.md) · [配套 AI 技能](https://github.com/denjhang/easyeda-standard-skill) · [版本与下载](https://github.com/denjhang/easyeda-standard-mcp/releases)
 
@@ -16,8 +16,8 @@ npm.cmd start
 保留服务终端。程序仅监听本机，扩展连接 3579 端口，MCP 使用 3580 端口。若已有实例，请复用它。不要同时启动 HTTP 和 stdio 服务。
 
 1. 在[标准版编辑器](https://lceda.cn/editor)打开“高级”，鼠标缓慢移到“扩展”。行变蓝后向右移动进入“扩展配置”，选择“加载扩展”。
-2. 从终端输出的 `core/local/MCP-Bridge-0.3.0/` 目录同时选中 `manifest.json`、`main.js` 和 `icon.svg`。核对自动出现的 ID 为 `mcpbridge`。根目录的 extension 是源码模板，含配对占位符。
-3. 保存未提交的图纸，按编辑器提示启用并刷新。打开已有原理图，在另一个终端检查状态。已连接时 editor 为 connected，文档 UUID 应对应活动页。
+2. 从终端输出的 `core/local/MCP-Bridge-0.4.0/` 目录同时选中 `manifest.json`、`main.js` 和 `icon.svg`。核对自动出现的 ID 为 `mcpbridge`。升级时替换同 ID 的旧扩展。配对文件仅供本机使用，请勿上传。
+3. 保存未提交的图纸，按编辑器提示启用并刷新。连接后可在空白编辑器调用 `lceda_bridge_capabilities`，核对 `adapter` 为 `0.4.0`，`pcbProtocol` 为 `true`。此检查只确认协议。打开 PCB 后再用 `lceda_pcb_inspect` 核对目标和写入条件。
 4. 将 MCP 客户端的 Streamable HTTP 地址设为 `http://127.0.0.1:3580/mcp`。Codex 可用下列命令注册。
 
 ```powershell
@@ -43,10 +43,16 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 | 原生工程、切页、保存、视图 | lceda_workspace、lceda_sheet_action、lceda_save、lceda_view |
 | 原生工程导出 | lceda_native_export |
 | 在线库、商城、数据表、模型、库文档 | lceda_library、lceda_part_assets、lceda_library_document |
+| 扩展与活动文档 | lceda_bridge_capabilities、lceda_document_state、lceda_document_save |
+| PCB 检查、备份与试算 | lceda_pcb_inspect、lceda_pcb_backup、lceda_pcb_route_study |
+| PCB 布局、布线、丝印预览 | lceda_pcb_place、lceda_pcb_draw、lceda_pcb_layout、lceda_pcb_silkscreen |
+| PCB 写入与核对 | lceda_pcb_apply、lceda_pcb_verify |
 
 用本地编辑器文件生成[菜单和 API 索引](docs/MENU-API.md)，再用 `lceda_menu_info` 查询名称及当前连接的探测结果。查询文本不会作为命令执行。
 
-运行 `node core/control.mjs lceda_workspace` 检查编辑器端版本。0.3.0 提供[受限的原生操作](docs/BRIDGE-030.md)。从 0.2.0 升级时要重启本地主机，在官方扩展配置里用同 ID 更换一次配对包。后续组合已有动作只热更新服务端。空命令探测不执行菜单，不允许远程执行任意脚本。
+运行 `node core/control.mjs lceda_bridge_capabilities` 查询实际连接的扩展版本。0.4.0 保留[旧版原生操作](docs/BRIDGE-030.md)，增加带标签、连接和内容校验的文档接口。布局布线工具可用此接口在服务端热更新。
+
+如果升级后新版显示 connection rejected，而实际连接仍为 0.3.0，说明旧实例占用唯一连接。在空闲时停止本项目的旧服务，在启动服务的 PowerShell 中设置 `$env:EASYEDA_REQUIRE_PCB_BRIDGE='1'`，再运行 `npm.cmd start`。升级模式会先检查协议，旧实例无法抢占连接。看到 awaiting-editor 后，在编辑器的 MCP Bridge 菜单点一次“重新连接”。有未保存的图纸时请勿刷新。系统仍只接受同一配对包的一个连接。
 
 运行 `node core/control.mjs lceda_export_sheet` 将当前页的原生 JSON、SVG、按页计算的 BOM 和网络及 SHA-256 清单保存到 `core/local/exports/` 下的独立目录。可传 `expectDocument` 锁定活动页 UUID。工具前后各读一次源码，发现切页或修改时中止。结果含在线图纸标识，仅供本机使用。整工程 PDF 和跨页 Protel 网表需要独立的原生导出流程。
 

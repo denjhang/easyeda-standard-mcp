@@ -1,3 +1,5 @@
+import {registerPcb} from './pcb.js';
+import {registerDocument} from './document.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -87,6 +89,8 @@ export function registerTools(server: McpServer, editor: Editor = standalone): v
 	if (editor === standalone) registerLegacyCommands(server);
 	registerQueries(server, editor);
 	registerLibrary(server, editor);
+	registerPcb(server, editor);
+	registerDocument(server, editor);
 }
 
 function registerLegacyCommands(server: McpServer) {
