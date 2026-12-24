@@ -31,13 +31,15 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 
 ## MCP 工具
 
+按实物脚序制作面包板接线图时，先读 [TTL 原理图的原件复用、网络端口和逐脚验收](docs/TTL-SCHEMATICS.md)。
+
 | 用途 | 工具 |
 | --- | --- |
 | 服务、连接和页面 | lceda_hot_status、get_connection_status、easyeda_doctor、easyeda_get_context、get_document_info、lceda_inspect_sheet、lceda_open_schematic |
 | 库件和实例 | lceda_search_parts、lceda_read_part、lceda_place_part、easyeda_list_components、easyeda_get_component、easyeda_get_bom、find_objects |
 | 网络和编辑 | easyeda_list_nets、easyeda_trace_net、easyeda_connect_pins、easyeda_add_component、easyeda_edit_components、easyeda_move_component、easyeda_draw_box |
 | 源码、备份和换算 | get_design_source、apply_design_source、easyeda_list_backups、easyeda_restore_backup、unit_convert |
-| 菜单查询、导出能力检查、当前页导出 | lceda_menu_info、lceda_probe_exports、lceda_export_sheet |
+| 当前页查线、菜单查询、导出能力检查、当前页导出 | lceda_check_sheet_wiring、lceda_menu_info、lceda_probe_exports、lceda_export_sheet |
 | 原生工程、切页、保存、视图 | lceda_workspace、lceda_sheet_action、lceda_save、lceda_view |
 | 原生工程导出 | lceda_native_export |
 | 在线库、商城、数据表、模型、库文档 | lceda_library、lceda_part_assets、lceda_library_document |

@@ -7,6 +7,7 @@ import type { Bridge } from '../bridge.js';
 import type { StdDocument } from '../model/types.js';
 import { buildBom } from './bom.js';
 import { buildNetlist } from '../model/nets.js';
+import { auditSheet } from '../model/sheet-audit.js';
 import { listComponents } from '../model/components.js';
 
 type Reader = Pick<Bridge, 'call'>;
@@ -115,6 +116,14 @@ export async function menuInfo(bridge: Reader, root: string, query: string, offs
 }
 
 export function registerExports(server: McpServer, bridge: Reader, root: string) {
+  server.registerTool('lceda_check_sheet_wiring', {
+    description: 'Read-only Standard sheet review: physical pins, loose wire ends, flag conflicts, unsplit taps, junctions and NC crosses. Not project ERC.',
+    inputSchema: {expectDocument: uuid, limit:z.number().int().min(1).max(500).default(100)},
+    annotations: {readOnlyHint: true},
+  }, async ({expectDocument,limit}) => {
+    const {doc,id} = parse(await read(bridge,'compress'),expectDocument);
+    return text({uuid:id,...auditSheet(doc.shape,limit)});
+  });
   server.registerTool('lceda_menu_info', {
     description: 'Search a version-matched offline editor menu/API index. Probe current transport only. Does not run matching commands.',
     inputSchema: {query:z.string().max(96).default(''), offset:z.number().int().min(0).default(0),

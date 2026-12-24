@@ -17,9 +17,8 @@ import { annotationByMark } from './components.js';
  *     wired together — on the reference board GND is 120 separate symbols. Without
  *     the merge pass you get ~156 fragments with GND as 120 one-pin "nets".
  *
- * The diagnostics returned alongside are the guard against both: orphanPins should
- * be 0 (every pin landed on the graph) and nameConflicts should be empty (no net
- * ended up with two names, which would mean an over-merge).
+ * attachedPins counts valid pin coordinates, including isolated pins. Use the
+ * sheet wiring audit and native project netlist to check actual connections.
  */
 
 /** Round to 2dp so float noise doesn't split a junction. */
@@ -99,7 +98,7 @@ export function buildNetlist(doc: StdDocument): Netlist {
   }
 
   // 3. Netflags name a node.
-  const flagAt = new Map<string, string>();
+  const flagAt = new Map<string, Set<string>>();
   for (const fk of Object.keys(doc.netflag ?? {})) {
     const flag = doc.netflag![fk];
     const key = coordKey(flag?.pinDot?.x, flag?.pinDot?.y);
@@ -107,16 +106,19 @@ export function buildNetlist(doc: StdDocument): Netlist {
     const name = str(flag?.mark?.netFlagString);
     if (name === undefined || name === '') continue;
     uf.find(key);
-    flagAt.set(key, name);
+    if (!flagAt.has(key)) flagAt.set(key, new Set());
+    flagAt.get(key)!.add(name);
   }
 
   // 4. Global labels: same name == same net, even when geometrically disjoint.
   //    This is the step whose absence silently fragments every power net.
   const byName = new Map<string, string[]>();
-  for (const [key, name] of flagAt) {
-    const list = byName.get(name);
-    if (list) list.push(key);
-    else byName.set(name, [key]);
+  for (const [key, names] of flagAt) {
+    for (const name of names) {
+      const list = byName.get(name);
+      if (list) list.push(key);
+      else byName.set(name, [key]);
+    }
   }
   for (const keys of byName.values()) {
     for (let i = 1; i < keys.length; i++) uf.union(keys[0], keys[i]);
@@ -133,8 +135,7 @@ export function buildNetlist(doc: StdDocument): Netlist {
     }
     const p = pinsAt.get(key);
     if (p) g.pins.push(...p);
-    const n = flagAt.get(key);
-    if (n) g.names.add(n);
+    for (const name of flagAt.get(key) ?? []) g.names.add(name);
   }
 
   const nameConflicts: string[] = [];
