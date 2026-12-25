@@ -12,7 +12,7 @@ async function main() {
 	await startWsBridge();
 
 	const server = new McpServer(
-		{ name: 'jlceda-std-mcp', version: '0.4.0' },
+		{ name: 'jlceda-std-mcp', version: '0.5.0' },
 		{
 			instructions:
 				`Tools control a LIVE EasyEDA STANDARD edition editor via a WebSocket bridge (${WS_PATH}). ` +

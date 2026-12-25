@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {registerAssets} from './assets.js';
+import {offlineParts} from './catalog3d.js';
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {describe,digest,fromCatalog,isComponent,summary,translate} from './symbol.js';
 
@@ -68,6 +69,7 @@ export function registerLibrary(server:McpServer,editor:Editor){
       }
     };
     add(load(new URL('../local/library.json',base)),'standard');
+    for(const entry of offlineParts(fileURLToPath(new URL('../local/parts/',base))))add([entry.template],'verified-cache');
     if(editor.isConnected()){
       const doc=parse(await editor.callEditor('getSource',{type:'compress'}));
       if(String(doc?.head?.docType)==='1')add(doc.shape,'active');
@@ -79,6 +81,8 @@ export function registerLibrary(server:McpServer,editor:Editor){
   const lookup=async(key:string)=>{
     if(/^C\d+$/i.test(key)){
       const c=key.toUpperCase();
+      const hit=offlineParts(fileURLToPath(new URL('../local/parts/',base)),c)[0];
+      if(hit)return hit.template;
       const data=await json('https://easyeda.com/api/products/'+c+'/components');
       return fromCatalog(data.result,c);
     }
@@ -102,7 +106,7 @@ export function registerLibrary(server:McpServer,editor:Editor){
     return text({total:items.length,items:items.slice((page-1)*limit,page*limit)});
   });
   server.registerTool('lceda_read_part',{
-    description:'Retrieve pins, symbol and footprint UUIDs. An LCSC C-number fetches EasyEDA Standard library data, local IDs stay offline.',
+    description:'Retrieve pins, symbol and footprint UUIDs. C-numbers prefer verified offline library kits. Local IDs stay offline.',
     inputSchema:z.object({id:code})
   },async({id})=>{
     const {ref,x,y,pins,...attrs}=describe(await lookup(id));

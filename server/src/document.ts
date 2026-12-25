@@ -32,6 +32,37 @@ export function registerDocument(server:McpServer,editor:Editor){
   description:'Identify the active Standard shape document by tab, session, type and revision, including PCBs without a native UUID. Does not edit.',
   inputSchema:z.object({}).strict()
  },async()=>txt((await snapshot()).state));
+ const comment=z.string().min(1).max(512).regex(/^[^~\x00-\x1f]+$/).refine(s=>!s.includes('#@$')&&!s.includes('^^'));
+ server.registerTool('lceda_sheet_comment',{
+  description:'Preview or replace one matching plain schematic comment, preserving its style and all electrical objects. Capture the project first. Does not save.',
+  inputSchema:z.object({identity:stamp,revision:stamp,id:z.string().regex(/^gge[\w-]+$/),
+   previous:comment,replacement:comment,apply:z.boolean().default(false)}).strict()
+ },async({identity,revision,id,previous,replacement,apply})=>{
+  const {target,doc,state}=await snapshot();
+  if(target.type!=='1'||!target.uuid||identity!==state.identity||revision!==state.revision)
+   throw Error('Wrong sheet or stale revision');
+  let hits=0;
+  const shape=doc.shape.map((s:string)=>{
+   if(!s.startsWith('T~L~'))return s;
+   const a=s.split('~');
+   if(a[15]!==id)return s;
+   if(a[11]!=='comment'||a[12]!==previous||a[16]!=='0'||previous===replacement)
+    throw Error('Expected unlocked plain comment with exact previous text');
+   hits++;a[12]=replacement;
+   return a.join('~');
+  });
+  if(hits!==1)throw Error('Missing or ambiguous comment');
+  const next={...doc,shape};
+  if(!apply)return txt({id,previous,replacement,submitted:false});
+  const result=await call('applyDocument',{target,before:JSON.stringify(doc),source:JSON.stringify(next),createNew:false,apply:true});
+  const after=await snapshot();
+  // Standard regenerates the display string ID on flags during a native redraw.
+  const comparable=(items:string[])=>items.map(s=>s.startsWith('F~')?
+    s.replace(/~(?:flag_)?gge\d+\^\^PL~/,'~display-id^^PL~'):s).sort();
+  if(!result?.submitted||after.state.identity!==identity||digest(comparable(after.doc.shape))!==digest(comparable(shape)))
+   throw Error('Uncertain result. Read back before retrying.');
+  return txt({...after.state,submitted:true,saved:false});
+ });
  server.registerTool('lceda_document_save',{
   description:'Save a previously verified active PCB, symbol or footprint. Requires the exact identity and revision from lceda_document_state. Use lceda_save for complete schematic projects.',
   inputSchema:z.object({identity:stamp,revision:stamp,apply:z.boolean().default(false)}).strict()

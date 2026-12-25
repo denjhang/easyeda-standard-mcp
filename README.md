@@ -1,6 +1,6 @@
 # EasyEDA Standard MCP
 
-连接嘉立创 EDA 标准版和 MCP 客户端。业务工具支持热更新。0.4.0 在原理图工具之外增加了[双层 PCB 布局、布线、引脚丝印和回读验收](docs/PCB.md)。主要在 Windows、Node.js 24 和网页版标准版 6.5.61 上验证。专业版未验收。
+连接嘉立创 EDA 标准版和 MCP 客户端。0.5.0 增加标准库资源缓存、离线 3D 浏览、模型绑定、铺铜区和丝印调整，详见 [PCB 指南](docs/PCB.md)。业务工具支持热更新，已配对的 Bridge 0.4.0 无需重新导入。主要在 Windows、Node.js 24 和网页版标准版 6.5.61 上验证。专业版未验收。
 
 [开发过程与问题复盘](docs/DEVELOPMENT.md) · [配套 AI 技能](https://github.com/denjhang/easyeda-standard-skill) · [版本与下载](https://github.com/denjhang/easyeda-standard-mcp/releases)
 
@@ -47,6 +47,11 @@ codex mcp add lceda_std --url http://127.0.0.1:3580/mcp
 | PCB 检查、备份与试算 | lceda_pcb_inspect、lceda_pcb_backup、lceda_pcb_route_study |
 | PCB 布局、布线、丝印预览 | lceda_pcb_place、lceda_pcb_draw、lceda_pcb_layout、lceda_pcb_silkscreen |
 | PCB 写入与核对 | lceda_pcb_apply、lceda_pcb_verify |
+| 原理图注释 | lceda_sheet_comment |
+| 本地模型库 | lceda_cache_model、lceda_cache_footprint_3d、lceda_local_models |
+| PCB 模型与连接器 | lceda_pcb_models、lceda_pcb_bind_catalog、lceda_pcb_bind_3d、lceda_pcb_refit_connector |
+| 板框与铺铜区 | lceda_pcb_reframe、lceda_pcb_pour |
+| 丝印与图形 | lceda_pcb_align_silk、lceda_pcb_copy_silk、lceda_pcb_trim_silk、lceda_pcb_artwork |
 
 用本地编辑器文件生成[菜单和 API 索引](docs/MENU-API.md)，再用 `lceda_menu_info` 查询名称及当前连接的探测结果。查询文本不会作为命令执行。
 

@@ -60,24 +60,12 @@ export function silkInfo(shape:string[]){
   return {id:a[13],text:a[10],layer:Number(a[7]),rotation:Number(a[5]),x:Number(a[2]),y:Number(a[3]),height:Number(a[9]),stroke:Number(a[4])};
  });
 }
-export function addSilk<T extends {shape:string[]}>(d:T,m:Model,input:unknown){
- const labels=silkSchema.parse(input);
- if(!m.bounds||!m.rectangle||!m.parts.length)throw Error('Need converted components and a rectangular outline');
- const b=m.bounds,obstacles:{box:Box,name:string}[]=[];
+function silkObstacles(shape:string[],m:Model){
+ const obstacles:{box:Box,name:string}[]=[];
  const protect=(box:Box,name:string)=>obstacles.push({box,name});
  const round=(x:number,y:number,r:number,name:string)=>protect([x-r,y-r,x+r,y+r],name);
  for(const p of m.pads)if(p.layer!==2)protect([p.x-p.w/2,p.y-p.h/2,p.x+p.w/2,p.y+p.h/2],p.ref+'.'+p.pin);
  for(const f of m.features)if(f.kind!=='route')round(f.x,f.y,(f.diameter??f.drill)/2,f.kind);
- const replace=new Map(labels.filter(l=>l.replace).map(l=>[l.replace!.id,l.replace!.text]));
- if(replace.size!==labels.filter(l=>l.replace).length)throw Error('Repeated silk target');
- const shape=d.shape.filter(s=>{
-  if(!s.startsWith('TEXT~L~'))return true;
-  const a=s.split('~');
-  if(!replace.has(a[13]))return true;
-  if(a[7]!=='3'||a[15]==='1'||replace.get(a[13])!==a[10])throw Error('Wrong or locked silk target');
-  replace.delete(a[13]);return false;
- });
- if(replace.size)throw Error('Missing silk target');
  for(const s of shape)for(const item of s.split('#@$')){
   const a=item.split('~');
   if(a[0]==='TEXT'&&a[7]==='3'&&a[12]!=='none'&&a[11])protect(bounds(nums(a[11]),+a[4]/2),a[10]);
@@ -88,6 +76,51 @@ export function addSilk<T extends {shape:string[]}>(d:T,m:Model,input:unknown){
   if(a[0]==='CIRCLE'&&a[4]==='3')round(+a[1],+a[2],+a[3]+ +a[5]/2,'silk circle');
   if(a[0]==='HOLE')round(+a[1],+a[2],+a[3],'hole');
  }
+ return {obstacles,protect};
+}
+export const artworkSchema=z.object({contours:z.array(z.array(coord).min(3).max(10000)).min(1).max(256)}).strict();
+export function addArtwork<T extends {shape:string[]}>(d:T,m:Model,input:unknown){
+ const {contours}=artworkSchema.parse(input);
+ const b=m.bounds;
+ if(!b||!m.rectangle||!m.parts.length)throw Error('Need converted components and a rectangular outline');
+ if(contours.reduce((n,r)=>n+r.length,0)>20000)throw Error('Too many vertices');
+ const path=contours.map(row=>{
+  const pts=row.map(([x,y])=>[+(b.x+raw(x)).toFixed(6),+(b.y+raw(y)).toFixed(6)]);
+  if(!pts.every(([x,y])=>x>=b.x+raw(.35)&&x<=b.r-raw(.35)&&y>=b.y+raw(.35)&&y<=b.b-raw(.35)))throw Error('Artwork at edge');
+  const area=pts.reduce((a,[x,y],i)=>{const [u,v]=pts[(i+1)%pts.length];return a+x*v-y*u},0);
+  if(Math.abs(area)<1e-8)throw Error('Degenerate contour');
+  return [...pts,pts[0]].map(([x,y],i)=>[i?'L':'M',x,y].join(' ')).join(' ');
+ }).join(' ');
+ const {obstacles,protect}=silkObstacles(d.shape,m);
+ for(const s of d.shape)if(s.startsWith('SVGNODE~')){
+  const n=JSON.parse(s.slice(8));
+  if(String(n.layerid??n.attrs?.layerid)==='3'){
+   if(n.nodeName!=='path'||!n.attrs?.d||n.attrs.transform||/[^MLCQZ0-9., +\-]/.test(n.attrs.d))throw Error('Unsupported silk graphic');
+   protect(bounds(nums(n.attrs.d),0),'silk graphic');
+  }
+ }
+ const [l,u,r,v]=bounds(nums(path),0),g=raw(.15);
+ for(const {box:[x0,y0,x1,y1],name} of obstacles)
+  if(l<x1+g&&r>x0-g&&u<y1+g&&v>y0-g)throw Error('Artwork proximity: '+name);
+ const id='gge'+randomBytes(8).toString('hex');
+ const s='SVGNODE~'+JSON.stringify({gId:id,nodeName:'path',nodeType:1,layerid:'3',attrs:{d:path,stroke:'none',layerid:'3',id}});
+ return {result:{...d,shape:d.shape.concat(s)},extra:[s]};
+}
+export function addSilk<T extends {shape:string[]}>(d:T,m:Model,input:unknown){
+ const labels=silkSchema.parse(input);
+ if(!m.bounds||!m.rectangle||!m.parts.length)throw Error('Need converted components and a rectangular outline');
+ const b=m.bounds;
+ const replace=new Map(labels.filter(l=>l.replace).map(l=>[l.replace!.id,l.replace!.text]));
+ if(replace.size!==labels.filter(l=>l.replace).length)throw Error('Repeated silk target');
+ const shape=d.shape.filter(s=>{
+  if(!s.startsWith('TEXT~L~'))return true;
+  const a=s.split('~');
+  if(!replace.has(a[13]))return true;
+  if(a[7]!=='3'||a[15]==='1'||replace.get(a[13])!==a[10])throw Error('Wrong or locked silk target');
+  replace.delete(a[13]);return false;
+ });
+ if(replace.size)throw Error('Missing silk target');
+ const {obstacles,protect}=silkObstacles(shape,m);
  const extra:string[]=[],conflicts:string[]=[];
  for(const row of labels){
   let [x,y]=row.at;

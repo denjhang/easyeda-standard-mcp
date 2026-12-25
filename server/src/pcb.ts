@@ -1,6 +1,8 @@
+import {catalogBind,catalogPlan,inventory} from './catalog3d.js';
+import {bindModels,bindSchema,modelReport} from './models.js';
 import {z} from 'zod';
 import {study,studySchema} from './study.js';
-import {addSilk,silkInfo,silkSchema} from './silk.js';
+import {addArtwork,artworkSchema,addSilk,silkInfo,silkSchema} from './silk.js';
 import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
@@ -101,8 +103,30 @@ function gap(g:Feature,f:Feature):number{
  if(cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0)return 0;
  return Math.min(pt(a,c,d),pt(b,c,d),pt(c,a,b),pt(d,a,b));
 }
+const pourSchema=z.object({
+ net:z.string().min(1).max(120).regex(/^[^~\r\n]+$/),
+ layers:z.array(z.union([z.literal(1),z.literal(2)])).min(1).max(2),
+ insetMM:z.number().min(.3).max(20),clearanceMM:z.number().min(.15).max(2)
+}).strict();
+// Standard 6.5.61 builds the polygons itself. Never reuse another board's fill cache.
+export function pourPcb(d:Board,expected:string,input:unknown){
+ const {net,layers,insetMM,clearanceMM}=pourSchema.parse(input);
+ const m=inspectPcb(d),b=m.bounds;
+ if(m.digest!==expected)throw Error('Board revision changed');
+ if(!b||!m.rectangle||Math.min(b.widthMM,b.heightMM)<=2*insetMM)throw Error('Check rectangular outline and inset');
+ if(m.count.COPPERAREA||new Set(layers).size!==layers.length)throw Error('Existing or duplicate copper areas');
+ if(m.pads.some(p=>!p.ref)||layers.some(l=>!m.pads.some(p=>p.net===net&&(p.layer===l||p.layer===11))))throw Error('No converted pad for that net on each layer');
+ const gap=raw(clearanceMM),limit=Number(d.DRCRULE?.Default?.clearance??.6);
+ if(!Number.isFinite(limit)||gap<limit)throw Error('Check copper clearance against board rules');
+ const offset=raw(insetMM),[x,y,r,v]=[b.x+offset,b.y+offset,b.r-offset,b.b-offset].map(a=>+a.toFixed(4));
+ const path=['M',x,y,'L',r,y,'L',r,v,'L',x,v,'Z'].join(' ');
+ const id=()=> 'gge'+randomBytes(8).toString('hex'),first=id();
+ const extra=layers.map((layer,i)=>['COPPERAREA',1,layer,net,path,gap,'solid',i?id():first,'spoke','none','[[]]',0,first,i+1,1,2,1,'yes',0].join('~'));
+ return {result:{...d,shape:d.shape.concat(extra)},extra};
+}
 export function drawPcb(d:Board,expected:string,input:unknown){
  const ops=actions.parse(input),m=inspectPcb(d);
+ if(m.count.COPPERAREA)throw Error('Existing copper areas require a fresh routing and pour review');
  if(m.digest!==expected)throw Error('PCB changed. Inspect again.');
  if(!m.rectangle||!m.bounds)throw Error('Need an existing rectangular TRACK outline. No board creation or outline replacement.');
  if(!m.parts.length||m.pads.some(p=>!p.ref))throw Error('Convert the schematic first; loose pads are not supported.');
@@ -184,6 +208,58 @@ export function drawPcb(d:Board,expected:string,input:unknown){
  return {result,extra};
 }
 
+export const refitSchema=z.object({
+ ref:z.string().regex(/^[A-Za-z0-9_-]+$/),previous:z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).min(1).max(8),
+ backupId:z.string().regex(/^[a-f0-9]{32}$/),revision:z.string().regex(/^[a-f0-9]{64}$/),
+ footprint:z.string().regex(/^[a-f0-9]{32}$/),model:z.string().regex(/^[a-f0-9]{32}$/),
+ zMM:z.number().min(-30).max(10),undersideSilk:z.boolean()
+}).strict();
+export function refitConnector(d:Board,before:Board,spec:unknown){
+ const plan=refitSchema.parse(spec),old=inspectPcb(before),now=inspectPcb(d);
+ if(old.digest!==plan.revision||!old.rectangle||!now.rectangle||digest(old.bounds)!==digest(now.bounds))throw Error('Reference changed');
+ const sameCopper=(x:Board)=>digest(x.shape.filter(s=>/^(TRACK|VIA|HOLE|PAD)~/.test(s)).sort());
+ if(sameCopper(before)!==sameCopper(d))throw Error('Routing changed after conversion');
+ const byRef=(s:string,ref:string)=>s.startsWith('LIB~')&&s.split('#@$').some(t=>t.startsWith('TEXT~P~')&&t.split('~')[10]===ref);
+ const src=before.shape.find(s=>byRef(s,plan.ref)),index=d.shape.findIndex(s=>byRef(s,plan.ref));
+ if(!src||index<0)throw Error('Connector not found');
+ const part=d.shape[index],h=part.split('#@$')[0].split('~');
+ if(h[8]!==plan.footprint||h[7]!=='1'||h[10]==='1')throw Error('Unexpected or locked part');
+ const pins=plan.previous.flatMap(ref=>old.pads.filter(p=>p.ref===ref).sort((a,b)=>+a.pin- +b.pin));
+ const nowPins=now.pads.filter(p=>p.ref===plan.ref).sort((a,b)=>+a.pin- +b.pin);
+ if(pins.length<2||pins.length!==nowPins.length||new Set(pins).size!==pins.length)throw Error('Pin count mismatch');
+ const dx=pins[0].x-nowPins[0].x,dy=pins[0].y-nowPins[0].y;
+ if(pins.some((p,i)=>!p.net||p.net!==nowPins[i].net||p.layer!==11||nowPins[i].layer!==11||
+   nowPins[i].pin!==String(i+1)||mm(Math.hypot(p.x-nowPins[i].x-dx,p.y-nowPins[i].y-dy))>.002))throw Error('Pin mismatch');
+ const oldText=src.split('#@$').find(t=>t.startsWith('TEXT~P~'))?.split('~');
+ let count=0;
+ const placed=shiftPart(part,dx,dy).split('#@$').map(t=>{
+  const a=t.split('~');
+  if(a[0]==='SVGNODE'){
+   const n=JSON.parse(t.slice(8));
+   if(n.attrs?.uuid!==plan.model||n.attrs.c_etype!=='outline3D')throw Error('Unexpected model');
+   count++;n.attrs.z=String(raw(plan.zMM));return 'SVGNODE~'+JSON.stringify(n);
+  }
+  if(plan.undersideSilk){
+   if(a[0]==='TEXT'&&a[1]==='P'){
+    if(!oldText||oldText[7]!=='4'||oldText[6]!=='1'||oldText[10]!==plan.ref)throw Error('Expected original bottom legend');
+    for(const j of [2,3,4,5,6,7,9,11,12])a[j]=oldText[j];
+   }
+   if(a[0]==='TEXT'&&a[1]==='N'){a[12]='none';a[6]='1';a[7]='4'}
+   if(['ARC','TRACK'].includes(a[0])&&a[2]==='3')a[2]='4';
+   if(a[0]==='CIRCLE'&&a[5]==='3')a[5]='4';
+  }
+  return a.join('~');
+ }).join('#@$');
+ if(count!==1)throw Error('Expected one model');
+ const shape=d.shape.slice();shape[index]=placed;
+ const result={...d,shape},check=inspectPcb(result);
+ const all=(ps:typeof check.pads)=>ps.map(t=>[t.x.toFixed(3),t.y.toFixed(3),t.layer,t.net].join(':')).sort();
+ if(digest(all(old.pads.filter(p=>!plan.previous.includes(p.ref))))!==digest(all(check.pads.filter(p=>p.ref!==plan.ref))))throw Error('Other footprints changed');
+ const finalPins=check.pads.filter(p=>p.ref===plan.ref).sort((a,b)=>+a.pin- +b.pin);
+ if(finalPins.length!==pins.length||pins.some((p,i)=>p.net!==finalPins[i].net||mm(Math.hypot(p.x-finalPins[i].x,p.y-finalPins[i].y))>.002))throw Error('PCB pin positions or connectivity changed');
+ return {result,extra:[]};
+}
+
 type Pose={cw?:number,flip?:boolean,label?:XY};
 export function shiftPart(s:string,dx:number,dy:number,pose:Pose={}){
  const fmt=(n:number)=>String(+n.toFixed(6));
@@ -192,8 +268,9 @@ export function shiftPart(s:string,dx:number,dy:number,pose:Pose={}){
  const rot=(s:string)=>String(((flip?-1:1)*Number(s||0)-cw+720)%360);
  const layer=(a:string[],i:number)=>{
   if(!flip)return;
-  if(!['3','4','11','15'].includes(a[i]))throw Error('Unsupported layer on reverse side');
-  if(a[i]==='3'||a[i]==='4')a[i]=String(7-Number(a[i]));
+  const id=number(a[i]);
+  if([1,2,3,4,5,6,7,8].includes(id))a[i]=String(id%2?id+1:id-1);
+  else if(![11,15,99,100,101].includes(id))throw Error('Unsupported layer on reverse side');
  };
  let labelOffset:XY|undefined;
  const xy=(a:string[],i:number)=>{
@@ -235,6 +312,15 @@ export function shiftPart(s:string,dx:number,dy:number,pose:Pose={}){
     xy(a,1);if(cw)a[4]=rot(a[4]);if(flip)a[7]='2';break;
    case 'TEXT':{
     if(a[1]==='P'&&pose.label){
+     // Keep upside-down reference text readable when explicitly relocating it.
+     // Invert both its baseline and its absolute stroke path, never the footprint.
+     if(Number(a[5])===180&&a[6]!=='1'&&/^[ML0-9.,\s+-]+$/.test(a[11])){
+      const invert=(v:string,k:number)=>fmt(2*(k%2?oy:ox)-number(v));
+      let i=0;
+      a[2]=invert(a[2],0);a[3]=invert(a[3],1);
+      a[11]=a[11].replace(/[-+]?(?:\d*\.)?\d+/g,v=>invert(v,i++));
+      a[5]='0';
+     }
      const v=a[11].match(/[-+]?(?:\d*\.)?\d+/g)?.map(Number)||[];
      const mid=(k:number)=>{const p=v.filter((_,i)=>i%2===k);return (Math.min(...p)+Math.max(...p))/2};
      if(!v.length||v.length%2||Number(a[5]||0))throw Error('Cannot place rotated or missing reference text');
@@ -246,18 +332,20 @@ export function shiftPart(s:string,dx:number,dy:number,pose:Pose={}){
     labelOffset=undefined;break;
    }
    case 'PAD':
-    if((cw||flip)&&(a[6]!=='11'||a[4]!==a[5]||!['RECT','ELLIPSE'].includes(a[1])))throw Error('Only square or round through pads support pose changes');
+    if(flip&&!cw&&a[6]==='1'&&a[1]==='RECT'&&number(a[9])===0&&Number(a[11]||0)===0)layer(a,6);
+    else if((cw||flip)&&(a[6]!=='11'||a[4]!==a[5]||!['RECT','ELLIPSE'].includes(a[1])))throw Error('Unsupported pad orientation or layer');
     xy(a,2);for(const i of [10,14,19])if(a[i])a[i]=pairs(a[i]);
     if(flip||cw)a[11]=rot(a[11]);break;
    case 'TRACK':a[4]=pairs(a[4]);layer(a,2);break;
    case 'ARC':a[4]=path(a[4]);layer(a,2);break;
-   case 'CIRCLE':layer(a,4);xy(a,1);break;
+   case 'CIRCLE':layer(a,5);xy(a,1);break;
    case 'HOLE':xy(a,1);break;
    case 'SOLIDREGION':a[3]=path(a[3]);layer(a,1);break;
    case 'SVGNODE':{
-    if(flip||cw)throw Error('Unsupported 3D rotation');
+    if(cw)throw Error('Unsupported 3D rotation');
     const n=JSON.parse(t.slice(8));
     if(n.attrs?.c_etype!=='outline3D'||!n.attrs.c_origin)throw Error('Unknown 3D group');
+    if(flip&&(!/^0,0,(0|90|180|270)$/.test(n.attrs.c_rotation)||number(n.attrs.z)!==0||!/^([RC]0603)(_|$)/.test(n.attrs.title)))throw Error('Unsupported 3D mirror');
     n.attrs.c_origin=pairs(n.attrs.c_origin);
     for(const c of n.childNodes){
      if(c.nodeName!=='polyline'||!c.attrs?.points)throw Error('Unknown 3D child');
@@ -275,7 +363,14 @@ export function placePcb(d:Board,expected:string,input:unknown){
  const m=inspectPcb(d),list=moves.parse(input),remaining=new Map(list.map(p=>[p.ref,p]));
  if(m.digest!==expected)throw Error('PCB changed. Inspect again.');
  const box=m.bounds;
- if(!box||!m.rectangle||m.features.length||remaining.size!==list.length||d.shape.some(t=>!t.startsWith('LIB~')&&!t.startsWith('TRACK~1~10~')&&!/^TRACK~[^~]+~10~/.test(t)))throw Error('Placement requires an unrouted converted board with a rectangular outline and unique references');
+ const supported=(t:string)=>{
+  if(t.startsWith('LIB~')||/^TRACK~[^~]+~10~/.test(t))return true;
+  if(t.startsWith('TEXT~L~'))return ['3','4'].includes(t.split('~')[7]);
+  if(!t.startsWith('SVGNODE~'))return false;
+  const n=JSON.parse(t.slice(8));
+  return n?.nodeName==='path'&&['3','4'].includes(n.layerid)&&n.attrs?.layerid===n.layerid;
+ };
+ if(!box||!m.rectangle||m.features.length||remaining.size!==list.length||!d.shape.every(supported))throw Error('Placement requires an unrouted converted board with a rectangular outline and unique references');
  const shape=d.shape.map(t=>{
   if(!t.startsWith('LIB~'))return t;
   const ref=t.split('#@$').find(s=>s.startsWith('TEXT~P~'))!.split('~')[10];
@@ -287,8 +382,10 @@ export function placePcb(d:Board,expected:string,input:unknown){
  });
  if(remaining.size)throw Error('Unknown reference: '+[...remaining.keys()].join(','));
  const result={...d,shape},after=inspectPcb(result);
+ const flipped=new Set(list.filter(x=>x.flip).map(x=>x.ref));
  const signature=(p:Pad)=>[p.ref,p.pin,p.net,p.layer,p.w,p.h];
- if(digest(after.pads.map(signature))!==digest(m.pads.map(signature)))throw Error('Pad identity changed');
+ const wanted=m.pads.map(p=>signature(flipped.has(p.ref)&&p.layer===1?{...p,layer:2}:p));
+ if(digest(after.pads.map(signature))!==digest(wanted))throw Error('Pad identity changed');
  const changed=new Set(list.map(p=>p.ref));
  const c=Number(d.DRCRULE?.Default?.clearance??.6);
  for(const p of after.pads)if(changed.has(p.ref)){
@@ -299,6 +396,62 @@ export function placePcb(d:Board,expected:string,input:unknown){
  return {result,extra:[] as string[]};
 }
 
+const frameSchema=z.object({widthMM:z.number().positive().max(2000),heightMM:z.number().positive().max(2000),clearRoutes:z.literal(true),moves,labels:silkSchema.optional()}).strict();
+export function reframePcb(d:Board,expected:string,input:unknown){
+ const m=inspectPcb(d),spec=frameSchema.parse(input),b=m.bounds;
+ if(m.digest!==expected||!b||!m.rectangle||spec.moves.length!==m.parts.length)throw Error('Require the current rectangular board and all placements');
+ const shape:string[]=[],ids=new Map<string,string>();
+ let frame=0;
+ for(const s of d.shape){
+  const a=s.split('~');
+  if(a[0]==='LIB'){shape.push(s);continue}
+  if(a[0]==='TRACK'&&a[6]==='0'){
+   if(a[2]==='1'||a[2]==='2')continue;
+   if(a[2]==='10'&&!a[3]){
+    frame++;
+    const x=b.x,y=b.y,r=+(x+raw(spec.widthMM)).toFixed(6),v=+(y+raw(spec.heightMM)).toFixed(6);
+    a[4]=[x,y,r,y,r,v,x,v,x,y].join(' ');
+    shape.push(a.join('~'));continue;
+   }
+  }
+  if(a[0]==='VIA'&&a[7]==='0')continue;
+  if(a[0]==='TEXT'&&a[1]==='L'&&a[7]==='3'&&a[15]==='0'&&a[13]&&!ids.has(a[13])){
+   ids.set(a[13],a[10]);continue;
+  }
+  throw Error('Unsupported or locked board item: '+a[0]);
+ }
+ if(frame!==1)throw Error('Expected one outline');
+ for(const row of spec.labels??[]){
+  if(!row.replace||ids.get(row.replace.id)!==row.text||row.replace.text!==row.text)throw Error('Require original silk text and unique id');
+  ids.delete(row.replace.id);
+ }
+ if(ids.size)throw Error('Missing original legends');
+ const bare={...d,shape};
+ const placed=placePcb(bare,inspectPcb(bare).digest,spec.moves);
+ if(!spec.labels)return placed;
+ const withText={...placed.result,shape:placed.result.shape.concat(d.shape.filter(s=>s.startsWith('TEXT~')))};
+ return addSilk(withText,inspectPcb(withText),spec.labels);
+}
+const refsSchema=z.array(z.object({ref:z.string().min(1),offset:point}).strict()).max(1000);
+export function editPcbSilk(d:Board,input:unknown){
+ const {labels,refs}=z.object({labels:silkSchema,refs:refsSchema.default([])}).strict().parse(input);
+ const todo=new Map(refs.map(v=>[v.ref,v.offset]));
+ if(todo.size!==refs.length)throw Error('Duplicate reference move');
+ const shape=d.shape.map(t=>{
+  if(!t.startsWith('LIB~')||!todo.size)return t;
+  const items=t.split('#@$'),index=items.findIndex(v=>v.startsWith('TEXT~P~'));
+  if(index<1)return t;
+  const a=items[index].split('~'),ref=a[10],label=todo.get(ref);
+  if(!label)return t;
+  if(a[7]!=='3'||a[12]==='none'||a[15]==='1')throw Error('Expected unlocked visible front reference');
+  items[index]=shiftPart(items[0]+'#@$'+items[index],0,0,{label}).split('#@$')[1];
+  todo.delete(ref);
+  return items.join('#@$');
+ });
+ if(todo.size)throw Error('Unknown reference');
+ const updated={...d,shape};
+ return addSilk(updated,inspectPcb(updated),labels);
+}
 const layoutSchema=z.object({moves,operations:actions}).strict();
 export function layoutPcb(d:Board,expected:string,spec:unknown){
  const {moves,operations}=layoutSchema.parse(spec);
@@ -325,6 +478,133 @@ export function layoutPcb(d:Board,expected:string,spec:unknown){
   if(new Set(ids.map((_,i)=>root(i))).size>1)throw Error('Unconnected net: '+net);
  }
  return out;
+}
+const silkCopySchema=z.object({
+ backupId:z.string().regex(/^[a-f0-9]{32}$/),revision:z.string().regex(/^[a-f0-9]{64}$/),
+ graphics:z.array(z.object({id:z.string().regex(/^[\w-]+$/),at:point}).strict()).min(1).max(16)
+}).strict();
+export function copySilkPaths(d:Board,source:Board,input:unknown){
+ const spec=silkCopySchema.parse(input),m=inspectPcb(d),b=m.bounds;
+ if(!b||!m.rectangle||inspectPcb(source).digest!==spec.revision)throw Error('Check outline and source revision');
+ const ids=new Set<string>();
+ const extra=spec.graphics.map(({id,at})=>{
+  if(ids.has(id))throw Error('Repeated artwork');
+  ids.add(id);
+  const found=source.shape.filter(s=>s.startsWith('SVGNODE~')).map(s=>JSON.parse(s.slice(8))).filter(n=>n.gId===id);
+  if(found.length!==1)throw Error('Expected one source graphic');
+  const node=found[0],a=node.attrs;
+  if(node.nodeName!=='path'||node.nodeType!==1||node.layerid!=='3'||a?.layerid!=='3'||a.id!==id||a.stroke!=='none'||
+   Object.keys(node).some(k=>!['gId','nodeName','nodeType','layerid','attrs'].includes(k))||
+   Object.keys(a).some(k=>!['id','layerid','d','stroke'].includes(k))||
+   typeof a.d!=='string'||!/^M[MLC0-9.\s+-]+$/.test(a.d))throw Error('Expected plain top silk path');
+  const v:string[]=a.d.trim().split(/\s+/),coords:number[]=[];
+  let x=Infinity,y=Infinity;
+  for(let i=0;i<v.length;){
+   const op=v[i++];
+   if(!['M','L','C'].includes(op))throw Error('Invalid path');
+   for(let j=0;j<(op==='C'?3:1);j++,i+=2){
+    coords.push(i);x=Math.min(x,number(v[i]));y=Math.min(y,number(v[i+1]));
+   }
+  }
+  const dx=b.x+raw(at[0])-x,dy=b.y+raw(at[1])-y;
+  for(const k of coords){
+   v[k]=String(+(number(v[k])+dx).toFixed(6));
+   v[k+1]=String(+(number(v[k+1])+dy).toFixed(6));
+  }
+  node.gId=a.id='gge'+randomBytes(8).toString('hex');
+  a.d=v.join(' ');
+  return 'SVGNODE~'+JSON.stringify(node);
+ });
+ return {result:{...d,shape:d.shape.concat(extra)},extra};
+}
+const silkAlignment=z.object({
+ ids:z.array(z.object({id:z.string().regex(/^[\w-]+$/),center:point,scale:z.number().min(.1).max(5).default(1)}).strict()).max(200),
+ refs:refsSchema.default([])
+}).strict();
+export function alignExistingSilk(d:Board,input:unknown){
+ const spec=silkAlignment.parse(input),box=inspectPcb(d).bounds;
+ if(!box)throw Error('No board bounds');
+ const ids=new Map(spec.ids.map(o=>[o.id,o])),refs=new Map(spec.refs.map(o=>[o.ref,o.offset]));
+ if(ids.size!==spec.ids.length||refs.size!==spec.refs.length)throw Error('Duplicate target');
+ const fmt=(x:number)=>String(+x.toFixed(6));
+ const shape=d.shape.map(s=>{
+  if(s.startsWith('LIB~')){
+   const items=s.split('#@$'),k=items.findIndex(t=>t.startsWith('TEXT~P~'));
+   if(k<1)return s;
+   const a=items[k].split('~'),label=refs.get(a[10]);
+   if(!label)return s;
+   if(a[7]!=='3'||a[12]==='none'||a[15]==='1'||![0,180].includes(Number(a[5]||0)))throw Error('Expected horizontal unlocked front reference');
+   items[k]=shiftPart(items[0]+'#@$'+items[k],0,0,{label}).split('#@$')[1];
+   refs.delete(a[10]);return items.join('#@$');
+  }
+  if(!s.startsWith('TEXT~L~')&&!s.startsWith('SVGNODE~'))return s;
+  const a=s.split('~'),n=a[0]==='SVGNODE'?JSON.parse(s.slice(8)):null;
+  const id=n?n.gId:a[13],dest=ids.get(id);
+  if(!dest)return s;
+  ids.delete(id);
+  if(n?(n.nodeName!=='path'||n.layerid!=='3'||n.attrs?.layerid!=='3'||n.attrs.id!==id||
+    Object.keys(n).some(k=>!['gId','nodeName','nodeType','layerid','attrs'].includes(k))||
+    Object.keys(n.attrs).some(k=>!['id','layerid','d','stroke'].includes(k))||n.attrs.stroke!=='none'):
+    (a[7]!=='3'||a[12]==='none'||a[15]==='1'||dest.scale!==1))throw Error('Unsupported or locked silk');
+  const path:string=n?n.attrs.d:a[11];
+  if(!/^M[MLC0-9.\s+-]+$/.test(path))throw Error('Expected absolute path');
+  const v=path.trim().split(/\s+/),points:number[]=[];
+  let l=Infinity,r=-Infinity,u=Infinity,b=-Infinity;
+  for(let i=0;i<v.length;){
+   const op=v[i++];
+   if(!['M','L','C'].includes(op))throw Error('Invalid path');
+   for(let j=0;j<(op==='C'?3:1);j++,i+=2){
+    const x=number(v[i]),y=number(v[i+1]);l=Math.min(l,x);r=Math.max(r,x);u=Math.min(u,y);b=Math.max(b,y);points.push(i);
+   }
+  }
+  const move=(arr:string[],i:number)=>{
+   arr[i]=fmt(box.x+raw(dest.center[0])+(number(arr[i])-(l+r)/2)*dest.scale);
+   arr[i+1]=fmt(box.y+raw(dest.center[1])+(number(arr[i+1])-(u+b)/2)*dest.scale);
+  };
+  for(const i of points)move(v,i);
+  if(n){n.attrs.d=v.join(' ');return 'SVGNODE~'+JSON.stringify(n)}
+  move(a,2);a[11]=v.join(' ');return a.join('~');
+ });
+ if(ids.size||refs.size)throw Error('Missing silk target');
+ return {result:{...d,shape},extra:[] as string[]};
+}
+const trimSchema=z.object({id:z.string().regex(/^[\w-]+$/),index:z.number().int().nonnegative()}).strict();
+export function trimSilkArtifact(d:Board,input:unknown){
+ const {id,index}=trimSchema.parse(input);
+ let hits=0;
+ const shape=d.shape.map(t=>{
+  if(!t.startsWith('SVGNODE~'))return t;
+  const node=JSON.parse(t.slice(8)),a=node.attrs;
+  if(node.gId!==id)return t;
+  hits++;
+  if(node.nodeName!=='path'||node.layerid!=='3'||a?.layerid!=='3'||a.id!==id||a.stroke!=='none'||
+    Object.keys(node).some(k=>!['gId','nodeName','nodeType','layerid','attrs'].includes(k))||
+    Object.keys(a).some(k=>!['id','layerid','d','stroke'].includes(k))||
+    typeof a.d!=='string'||!/^M[MLC0-9.\s+-]+$/.test(a.d))throw Error('Expected plain untransformed front silk path');
+  const pieces:string[]=a.d.split(/(?=M)/);
+  if(index>=pieces.length||pieces.length<2)throw Error('Missing or sole subpath');
+  const bounds=(v:string)=>{
+   const p=v.trim().split(/\s+/);
+   let l=Infinity,r=-Infinity,u=Infinity,b=-Infinity;
+   for(let i=0;i<p.length;){
+    const op=p[i++];
+    if(!['M','C','L'].includes(op))throw Error('Unexpected path command');
+    for(let j=0;j<(op==='C'?3:1);j++){
+     const x=number(p[i++]),y=number(p[i++]);
+     l=Math.min(l,x);r=Math.max(r,x);u=Math.min(u,y);b=Math.max(b,y);
+    }
+   }
+   return {l,r,u,b};
+  };
+  const [removed]=pieces.splice(index,1),box=bounds(removed),rest=bounds(pieces.join(''));
+  if(mm(box.r-box.l)<2||mm(box.b-box.u)>.03||mm(Math.max(rest.u-box.b,box.u-rest.b))<.15)
+   throw Error('Only isolated horizontal hairlines outside artwork are supported');
+  const path=pieces.join('');
+  if(!t.includes(JSON.stringify(a.d)))throw Error('Cannot preserve path formatting');
+  return t.replace(JSON.stringify(a.d),()=>JSON.stringify(path));
+ });
+ if(hits!==1)throw Error('Expected exactly one silk graphic');
+ return {result:{...d,shape},extra:[] as string[]};
 }
 const args={title:z.string().min(1).max(300),expected:z.string().regex(/^[0-9a-f]{64}$/)};
 const same=(a:string,b:string)=>{if(a!==b)throw Error('Target or revision changed. Inspect again.')};
@@ -411,11 +691,37 @@ export function registerPcb(server:McpServer,editor:Editor){
   const result=study(model,plan);same(expected,(await read(title,target)).model.digest);
   return text(result);
  });
- const stage=async(t:string,rev:string,mode:'route'|'place'|'layout'|'silk',spec:unknown)=>{
+ const cacheDir=()=>{
+  if(!editor.backupDir)throw Error('Missing server directory');
+  return join(fileURLToPath(editor.backupDir),'..','local','parts');
+ };
+ const stage=async(t:string,rev:string,mode:'route'|'place'|'layout'|'silk'|'reframe'|'trim'|'copySilk'|'alignSilk'|'pour'|'artwork'|'model3d'|'catalog'|'refit',spec:unknown)=>{
   pending=undefined;
   const {d,model,target}=await read(t);
   same(model.digest,rev);
-  const {result,extra}=mode==='silk'?addSilk(d,model,spec):mode==='layout'?layoutPcb(d,rev,spec):mode==='place'?placePcb(d,rev,spec):drawPcb(d,rev,spec);
+  const bind=()=>{
+   if(!editor.backupDir)throw Error('No PCB backup directory');
+   if(mode==='catalog')return catalogBind(d,cacheDir(),spec);
+   const {backupId}=(mode==='refit'?refitSchema:bindSchema).parse(spec);
+   const src=JSON.parse(readFileSync(join(fileURLToPath(editor.backupDir),backupId+'.json'),'utf8'));
+   if(mode==='refit')return refitConnector(d,src,spec);
+   const change=bindModels(d,src,spec);
+   const preview=inspectPcb(change.result);
+   if(digest([preview.parts,preview.pads,preview.features])!==digest([model.parts,model.pads,model.features]))throw Error('Model binding changed geometry');
+   return change;
+  };
+  const copy=()=>{
+   if(!editor.backupDir)throw Error('No PCB backup directory');
+   const {backupId}=silkCopySchema.parse(spec);
+   const src=JSON.parse(readFileSync(join(fileURLToPath(editor.backupDir),backupId+'.json'),'utf8'));
+   return copySilkPaths(d,src,spec);
+  };
+  const place=()=>{
+   const plan=z.object({moves,alignment:silkAlignment.optional()}).strict().parse(spec);
+   const placed=placePcb(d,rev,plan.moves);
+   return plan.alignment?alignExistingSilk(placed.result,plan.alignment):placed;
+  };
+  const {result,extra}=(mode==='model3d'||mode==='catalog'||mode==='refit')?bind():mode==='artwork'?addArtwork(d,model,spec):mode==='pour'?pourPcb(d,rev,spec):mode==='alignSilk'?alignExistingSilk(d,spec):mode==='copySilk'?copy():mode==='trim'?trimSilkArtifact(d,spec):mode==='reframe'?reframePcb(d,rev,spec):mode==='silk'?editPcbSilk(d,spec):mode==='layout'?layoutPcb(d,rev,spec):mode==='place'?place():drawPcb(d,rev,spec);
   const next=inspectPcb(result);
   const current=await read(t,target);
   same(digest(current.target),digest(target));
@@ -427,10 +733,24 @@ export function registerPcb(server:McpServer,editor:Editor){
   return text({title:t,mode,source:summary(model),preview:summary(next),changes:spec,added:extra.length,
     support:supportInfo,previewToken:token,submitted:false,checks:'In-memory preview only. Native DRC and mechanical review still required.'});
  };
- server.registerTool('lceda_pcb_place',{description:'Preview placement on an unrouted rectangular PCB. Origin from top left in mm, Y down. Round or square through-hole parts without 3D models can mirror X before clockwise rotation. Label offset in mm.',inputSchema:z.object({...args,moves}).strict()},async({title,expected,moves})=>stage(title,expected,'place',moves));
+ server.registerTool('lceda_pcb_reframe',{description:'Preview clearing all unlocked top/bottom tracks and vias, resizing one rectangular outline and placing all existing parts in mm. Relocate every existing top legend by ID without changing its text. No new parts.',inputSchema:z.object({...args,frame:frameSchema}).strict()},async({title,expected,frame})=>stage(title,expected,'reframe',frame));
+ server.registerTool('lceda_pcb_copy_silk',{description:'Preview copies of selected existing top silk vector paths from a revision-verified local PCB backup. Place by top-left of control bounds, mm relative to board. Off-board staging allowed. No geometry input or resizing.',inputSchema:z.object({...args,source:silkCopySchema}).strict()},async({title,expected,source})=>stage(title,expected,'copySilk',source));
+ server.registerTool('lceda_pcb_align_silk',{description:'Preview existing top silk alignment. Center of control bounds in mm from board top left. Uniform scale for plain SVG only. Optional front reference offsets from component origins. No text substitutions or copper changes.',inputSchema:z.object({...args,alignment:silkAlignment}).strict()},async({title,expected,alignment})=>stage(title,expected,'alignSilk',alignment));
+ server.registerTool('lceda_pcb_trim_silk',{description:'Preview removal of one isolated horizontal hairline above or below a front silk SVG. Zero-based subpath index. No new objects or user-provided paths.',inputSchema:z.object({...args,artifact:trimSchema}).strict()},async({title,expected,artifact})=>stage(title,expected,'trim',artifact));
+ server.registerTool('lceda_pcb_place',{description:'Preview placement on an unrouted rectangular PCB. Origin from top left in mm, Y down. Round or square through-hole parts without 3D models can mirror X before clockwise rotation. Label offset in mm. Optional alignment adjusts existing silk after placement.',inputSchema:z.object({...args,moves,alignment:silkAlignment.optional()}).strict()},async({title,expected,moves,alignment})=>stage(title,expected,'place',{moves,alignment}));
  server.registerTool('lceda_pcb_layout',{description:'Preview one placement and complete point-to-point routing on a converted PCB. Requires every existing footprint and checks all pad networks. No new parts or pads. Use native DRC before manufacture.',inputSchema:z.object({...args,layout:layoutSchema}).strict()},async({title,expected,layout})=>stage(title,expected,'layout',layout));
+ server.registerTool('lceda_pcb_pour',{description:'Preview native solid copper areas on an existing pad net, layers 1 top and/or 2 bottom, thermal spokes. Rectangular boards without existing areas only. Rebuild in Standard with Shift+B after apply and verify polygons and DRC before saving.',inputSchema:z.object({...args,pour:pourSchema}).strict()},async({title,expected,pour})=>stage(title,expected,'pour',pour));
  server.registerTool('lceda_pcb_draw',{description:'Preview connected routes on existing pad nets (1 top / 2 bottom), vias and NPTH holes. Lengths and diameters in mm, XY from rectangular outline top left, Y down. No new pads, footprints or graphics.',inputSchema:z.object({...args,operations:actions}).strict()},async({title,expected,operations})=>stage(title,expected,'route',operations));
- server.registerTool('lceda_pcb_silkscreen',{description:'Preview editable top silk labels. at is the text center in mm from the top left or offset from a verified anchor pad. Uppercase ASCII. Check all silk visually and run native DRC. No changes to copper or components.',inputSchema:z.object({...args,labels:silkSchema}).strict()},async({title,expected,labels})=>stage(title,expected,'silk',labels));
+ server.registerTool('lceda_pcb_refit_connector',{description:'Align a newly converted through-hole connector against previous rows in order. Preserve all pad centers and nets, routing and vias. Optionally restore underside reference and set model Z.',inputSchema:z.object({...args,plan:refitSchema}).strict()},async({title,expected,plan})=>stage(title,expected,'refit',plan));
+ server.registerTool('lceda_local_models',{description:'Browse locally cached 3D models by keyword and pin count without opening any windows.',inputSchema:z.object({query:z.string().max(120).default(''),pins:z.number().int().positive().optional()}).strict()},async({query,pins})=>text(inventory(cacheDir()).filter(x=>(!pins||x.pins===pins)&&[x.title,x.part,x.model].join(' ').toLowerCase().includes(query.toLowerCase()))));
+ server.registerTool('lceda_pcb_bind_catalog',{description:'Preview attaching verified library models to unbound top-side components. Confirm row orientation and offsets in mm. No changes to pads, connectivity or copper.',inputSchema:z.object({...args,plan:catalogPlan}).strict()},async({title,expected,plan})=>stage(title,expected,'catalog',plan));
+ server.registerTool('lceda_pcb_models',{description:'Read component-level 3D references. Presence of an ID does not prove the mesh loads.',inputSchema:z.object({title:z.string().optional()}).strict()},async({title})=>{
+  const {model,d,target}=await read(title);
+  return text({target,revision:model.digest,parts:modelReport(d)});
+ });
+ server.registerTool('lceda_pcb_bind_3d',{description:'Preview attaching missing model groups from a verified local PCB backup. Match model UUID, mounting side and all numbered pad positions by translation. Check body, orientation and connector type before pcb_apply. No footprint replacements.',inputSchema:z.object({...args,plan:bindSchema}).strict()},async({title,expected,plan})=>stage(title,expected,'model3d',plan));
+ server.registerTool('lceda_pcb_artwork',{description:'Preview one movable top silk graphic from closed contours in mm from board top left. No components or copper.',inputSchema:z.object({...args,artwork:artworkSchema}).strict()},async({title,expected,artwork})=>stage(title,expected,'artwork',artwork));
+ server.registerTool('lceda_pcb_silkscreen',{description:'Preview editable top silk labels. at is the text center in mm from the top left or offset from a verified anchor pad. Optional refs move existing front reference centers in mm relative to the footprint origin. No copper or placement changes.',inputSchema:z.object({...args,labels:silkSchema,refs:refsSchema.optional()}).strict()},async({title,expected,labels,refs})=>stage(title,expected,'silk',{labels,refs}));
  server.registerTool('lceda_pcb_apply',{description:'Apply one reviewed, in-memory PCB preview in place using the guarded document protocol. Requires the same session, tab, title and revision. Saves a backup, not the online board.',inputSchema:z.object({...args,previewToken:z.string().length(48),apply:z.boolean().default(false)}).strict()},async({title,expected,previewToken,apply})=>{
   const plan=pending;
   if(!plan||plan.expires<Date.now()||previewToken!==plan.token)throw Error('Missing, invalid or expired preview');

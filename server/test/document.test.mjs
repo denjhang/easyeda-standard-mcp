@@ -46,6 +46,20 @@ function harness(t,doc=pcb()){
  registerPcb(server,editor);registerDocument(server,editor);
  return client;
 }
+test('sheet comment changes only a unique unlocked label at a verified revision',async t=>{
+ const label='T~L~1~2~0~#000~Arial~8pt~~~~comment~old~1~start~gge123~0~pinpart';
+ const c=harness(t,{head:{docType:'1',uuid:'sheet'},shape:[label,'W~1 2 3 4']});
+ const {identity,revision}=await c.lceda_document_state({});
+ const change={identity,revision,id:'gge123',previous:'old',replacement:'updated'};
+ assert.equal((await c.lceda_sheet_comment(change)).submitted,false);
+ await assert.rejects(c.lceda_sheet_comment({...change,apply:true,replacement:'new~data'}));
+ await assert.rejects(c.lceda_sheet_comment({...change,apply:true,previous:'unknown'}));
+ assert.equal(c.writes,0);
+ await c.lceda_sheet_comment({...change,apply:true});
+ assert.deepEqual(c.doc.shape,[label.replace('old','updated'),'W~1 2 3 4']);
+ await assert.rejects(c.lceda_sheet_comment({...change,apply:true}));
+ assert.equal(c.writes,1);
+});
 test('adapter check with no project open',async t=>{
  const c=harness(t,null);
  c.tab=null;
